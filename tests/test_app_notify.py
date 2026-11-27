@@ -803,7 +803,7 @@ def test_oversized_body_is_rejected_and_recorded(notify_app: tuple[Any, TestClie
 
 
 @pytest.mark.parametrize("token", [None, "wrong-secret", ""])
-def test_unauthorized_requests_have_no_history(
+def test_unauthorized_requests_are_recorded_as_rejected(
     notify_app: tuple[Any, TestClient],
     caplog: LogCaptureFixture,
     token: str | None,
@@ -812,11 +812,17 @@ def test_unauthorized_requests_have_no_history(
     headers = {} if token is None else {"X-Alerts-Token": token}
     response = client.post("/notify", headers=headers, content="broken json")
     assert response.status_code == 401
-    assert history_rows(app_module) == []
+    [row] = history_rows(app_module)
+    assert (row["status"], row["http_status"], row["reason"], row["client"]) == (
+        "rejected",
+        401,
+        "unauthorized",
+        "testclient",
+    )
     done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
     assert len(done) == 1
     assert done[0].levelno == logging.WARNING
-    assert vars(done[0])["fields"]["client"] == "testclient"
+    assert vars(done[0])["fields"]["history_id"] == row["id"]
 
 
 def test_empty_configured_secret_denies_request(
@@ -827,7 +833,8 @@ def test_empty_configured_secret_denies_request(
     monkeypatch.setattr(app_module.settings, "alerts_token", "")
     response = client.post("/notify", headers={"X-Alerts-Token": ""}, json=sample_payload())
     assert response.status_code == 401
-    assert history_rows(app_module) == []
+    [row] = history_rows(app_module)
+    assert (row["reason"], row["service"], row["message"]) == ("unauthorized", None, None)
 
 
 def test_missing_and_non_string_fields_are_delivered_with_warning(

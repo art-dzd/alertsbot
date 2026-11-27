@@ -437,6 +437,10 @@ async def notify(request: Request) -> JSONResponse:
     result = NotifyResult(500, {"detail": "Internal error"}, "internal_error")
     try:
         if not _is_authorized(request.headers.get("X-Alerts-Token")):
+            # Без строки истории отказ по токену виден только в журнале, а алерт отправителя пропал.
+            row_id, cancelled = await _history_write(history.insert, {}, client, "rejected")
+            if cancelled:
+                raise asyncio.CancelledError
             result = NotifyResult(401, {"detail": "Unauthorized"}, "unauthorized")
             outcome = "rejected"
         else:
