@@ -93,11 +93,13 @@ def telegram_route_state(route: object) -> TelegramRoute | None:
 def fetch_history(last_id: int | None) -> tuple[int, list[Alert], bool, int, TelegramRoute | None]:
     """Возвращает max(id), новые строки, сброс id, номер ssh-маршрута и маршрут Telegram."""
     cursor = "init" if last_id is None else str(last_id)
-    command = f"sudo -n -u alertsbot /usr/local/libexec/alertsbot-read-history {cursor}"
+    # Свой пользователь на mts (infra 99d64ff): сессии ai делят лимит чтения и 27.11 душили опрос.
+    # Forced command сам запускает alertsbot-read-history, передаём только курсор.
     for route_index, route in enumerate(SSH_ROUTES):
         try:
             response = subprocess.run(
-                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *route, "mts", command],
+                ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", *route,
+                 "mts-alerts", cursor],
                 check=True,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,

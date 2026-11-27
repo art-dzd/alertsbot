@@ -4,7 +4,6 @@ import io
 import json
 import re
 import runpy
-import shlex
 import sqlite3
 import subprocess
 import sys
@@ -58,7 +57,7 @@ class Commands:
         if command[0] == "ssh":
             assert "BatchMode=yes" in command
             assert "ConnectTimeout=10" in command
-            assert command[-2] == "mts"
+            assert command[-2] == "mts-alerts"
             code = self.ssh_codes.pop(0) if self.ssh_codes else self.ssh_code
             result = subprocess.CompletedProcess(
                 command,
@@ -324,12 +323,10 @@ def test_remote_query_reads_real_sqlite_in_id_order_with_limit(
     (tmp_path / "last_id").write_text("2\n")
     assert tab_forwarder.main() == 0
     capsys.readouterr()
-    remote = shlex.split(commands.calls[0][-1])
-    assert remote[:5] == [
-        "sudo", "-n", "-u", "alertsbot", "/usr/local/libexec/alertsbot-read-history",
-    ]
+    cursor = commands.calls[0][-1]
+    assert cursor == "2"
     script = Path(__file__).resolve().parents[1] / "scripts" / "read_history.py"
-    monkeypatch.setattr(sys, "argv", [str(script), remote[5]])
+    monkeypatch.setattr(sys, "argv", [str(script), cursor])
     runpy.run_path(str(script), run_name="__main__")
     data = json.loads(capsys.readouterr().out)
     assert [row["id"] for row in data["rows"]] == list(range(3, 103))

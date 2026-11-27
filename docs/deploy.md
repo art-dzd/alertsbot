@@ -83,7 +83,8 @@ systemctl status alerts-tab-forwarder.timer --no-pager
 journalctl -u alerts-tab-forwarder -n 100 --no-pager -o cat
 ```
 
-Пользователю server должны быть доступны SSH-ключ и алиас `mts`, бинарь
+Пользователю server должны быть доступны SSH-ключ и алиас `mts-alerts` (пользователь
+`alerts-forwarder` с forced command, infra 99d64ff), бинарь
 `/usr/local/bin/tpanel` и его `~/.config/tpanel/api.env`. На mts требуется
 беспарольный `sudo -n -u alertsbot /usr/local/libexec/alertsbot-read-history` для чтения истории.
 `install_units.sh` устанавливает root-владеющий скрипт и правило sudo, которое отключает
@@ -100,7 +101,7 @@ pending младше пяти минут останавливает префик
 уходят следующей сводкой, позиция продвигается только до последнего показанного.
 Позицию сначала проверяет запись, потом идёт отправка: иначе сбой записи повторял бы
 сводку каждую минуту.
-Маршрут: ssh напрямую по tailnet (`100.89.26.10`), при недоступности — алиас `mts`
+Маршрут: ssh напрямую по tailnet (`100.89.26.10`), при недоступности — алиас `mts-alerts`
 через vpn. Недоступен mts, alertsbot не готов (`readyz`), история не читается или
 с web не открывается `https://aiomc.ru/alerts/readyz`
 дольше 3 минут — одно сообщение во вкладку и одно о восстановлении
