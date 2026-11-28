@@ -719,6 +719,8 @@ def test_history_is_committed_before_send_and_updated_after(
     assert (row["status"], row["http_status"], row["telegram_status"]) == ("sent", 200, 200)
     assert row["sent_at"].endswith("+00:00")
     assert row["client"] == "testclient"
+    assert row["error_code"] is None
+    assert row["error_detail"] is None
 
     assert (
         client.post(
@@ -1080,7 +1082,7 @@ def test_real_sender_retry_metadata_and_safe_provider_error(
             "disable_web_page_preview": True,
         }
         if calls == 1:
-            return httpx.Response(502, json={"error_code": 500, "description": "private response"})
+            return httpx.Response(502, json={"error_code": 500, "description": "Bad Gateway"})
         return httpx.Response(200, json={"ok": True})
 
     app_module.app.state.telegram_client_pool._clients[""] = httpx.AsyncClient(
@@ -1096,14 +1098,85 @@ def test_real_sender_retry_metadata_and_safe_provider_error(
     assert vars(retries[0])["fields"]["attempt"] == 1
     assert vars(retries[0])["fields"]["status"] == 502
     assert vars(retries[0])["fields"]["error_code"] == 500
+    assert vars(retries[0])["fields"]["error_detail"] == "Bad Gateway"
     assert vars(retries[0])["fields"]["duration_ms"] >= 0
     done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
     assert len(done) == 1
     fields = vars(done[0])["fields"]
     assert (fields["outcome"], fields["attempts"], fields["proxy"]) == ("fallback", 2, "direct")
     assert fields["telegram_ms"] >= 0
-    assert "private response" not in caplog.text
+    assert fields["error_code"] is None
+    assert fields["error_detail"] is None
     assert "VERY_SECRET_TOKEN" not in caplog.text
+    row = history_rows(app_module)[0]
+    assert row["error_code"] is None
+    assert row["error_detail"] is None
+
+
+def test_notify_records_telegram_error_detail(
+    notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
+) -> None:
+    app_module, client = notify_app
+    description = "Bad Request: message is too long"
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400, json={"ok": False, "error_code": 400, "description": description}
+        )
+
+    app_module.app.state.telegram_client_pool._clients[""] = httpx.AsyncClient(
+        transport=httpx.MockTransport(respond),
+    )
+    response = client.post(
+        "/notify", headers={"X-Alerts-Token": "shared-secret"}, json=sample_payload()
+    )
+
+    assert response.status_code == 422
+    row = history_rows(app_module)[0]
+    assert (row["status"], row["error_code"], row["error_detail"]) == (
+        "failed",
+        400,
+        description,
+    )
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    fields = vars(done[0])["fields"]
+    assert fields["error_code"] == 400
+    assert fields["error_detail"] == description
+
+
+def test_notify_truncates_and_redacts_telegram_error_detail(
+    notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
+) -> None:
+    app_module, client = notify_app
+    token = app_module.settings.alerts_bot_token
+    description = "x" * 100 + token + "y" * 600
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            400, json={"ok": False, "error_code": 400, "description": description}
+        )
+
+    app_module.app.state.telegram_client_pool._clients[""] = httpx.AsyncClient(
+        transport=httpx.MockTransport(respond),
+    )
+    response = client.post(
+        "/notify", headers={"X-Alerts-Token": "shared-secret"}, json=sample_payload()
+    )
+
+    assert response.status_code == 422
+    row = history_rows(app_module)[0]
+    assert len(row["error_detail"]) == 500
+    assert token not in row["error_detail"]
+    assert "[redacted]" in row["error_detail"]
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    detail = vars(done[0])["fields"]["error_detail"]
+    assert len(detail) == 500
+    assert token not in detail
+    assert token not in caplog.text
 
 
 def test_slow_history_insert_does_not_block_second_notify_or_health(

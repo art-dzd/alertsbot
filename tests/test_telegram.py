@@ -11,7 +11,7 @@ from pytest import LogCaptureFixture, MonkeyPatch, raises
 from alertsbot import telegram
 from alertsbot.config import Settings
 
-FakeOutcome = Exception | int | tuple[int, dict[str, Any] | None]
+FakeOutcome = Exception | int | tuple[int, dict[str, Any] | bytes | None]
 
 
 class FakeResponse:
@@ -20,9 +20,12 @@ class FakeResponse:
         status_code: int,
         url: str,
         json_data: dict[str, Any] | None = None,
+        content: bytes | None = None,
     ) -> None:
         request = httpx.Request("POST", url)
-        if json_data is None:
+        if content is not None:
+            self.response = httpx.Response(status_code, request=request, content=content)
+        elif json_data is None:
             self.response = httpx.Response(status_code, request=request)
         else:
             self.response = httpx.Response(status_code, request=request, json=json_data)
@@ -30,6 +33,10 @@ class FakeResponse:
     @property
     def status_code(self) -> int:
         return self.response.status_code
+
+    @property
+    def content(self) -> bytes:
+        return self.response.content
 
     def json(self) -> Any:
         return self.response.json()
@@ -75,8 +82,10 @@ class FakeAsyncClient:
             raise outcome
 
         if isinstance(outcome, tuple):
-            status_code, json_data = outcome
-            return FakeResponse(status_code, url, json_data)
+            status_code, body = outcome
+            if isinstance(body, bytes):
+                return FakeResponse(status_code, url, content=body)
+            return FakeResponse(status_code, url, body)
 
         return FakeResponse(outcome, url, {"ok": True} if outcome < 400 else None)
 
@@ -94,6 +103,7 @@ def send_for_test(
     proxy_urls: tuple[str, ...],
     token: str = "token",
     client_pool: telegram.TelegramClientPool | None = None,
+    stats: telegram.DeliveryStats | None = None,
 ) -> str:
     async def send() -> str:
         pool = client_pool or telegram.TelegramClientPool(1.0)
@@ -106,7 +116,7 @@ def send_for_test(
                 proxy_urls,
                 60.0,
                 client_pool=pool,
-                stats=telegram.DeliveryStats(),
+                stats=stats or telegram.DeliveryStats(),
             )
         finally:
             if client_pool is None:
@@ -176,6 +186,50 @@ def test_send_message_raises_when_no_proxy_confirms_delivery(monkeypatch: Monkey
 
     with raises(telegram.TelegramBadResponseError):
         send_for_test(("http://primary:8888",))
+
+
+def test_send_message_reports_error_detail_for_non_json_response(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    body = b"secret-body"
+    setup_fake_client(monkeypatch, [(400, body)])
+    stats = telegram.DeliveryStats()
+
+    with raises(telegram.TelegramPayloadError):
+        send_for_test(("http://primary:8888",), stats=stats)
+
+    assert stats.error_code == 400
+    assert stats.error_detail == "не JSON, 11 байт"
+
+
+def test_send_message_reports_error_detail_for_success_without_ok(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    body = b'{"ok": false}'
+    setup_fake_client(monkeypatch, [(200, body), (200, body)])
+    stats = telegram.DeliveryStats()
+
+    with raises(telegram.TelegramBadResponseError):
+        send_for_test(("http://primary:8888",), stats=stats)
+
+    assert stats.error_code == -1
+    assert stats.error_detail == "JSON без description, 13 байт"
+
+
+def test_send_message_leaves_error_detail_empty_without_response(
+    monkeypatch: MonkeyPatch,
+) -> None:
+    setup_fake_client(
+        monkeypatch,
+        [httpx.ConnectError("primary down"), httpx.ConnectError("primary down")],
+    )
+    stats = telegram.DeliveryStats()
+
+    with raises(httpx.ConnectError):
+        send_for_test(("http://primary:8888",), stats=stats)
+
+    assert stats.error_code is None
+    assert stats.error_detail is None
 
 
 def test_send_message_uses_circuit_breaker_after_failure(monkeypatch: MonkeyPatch) -> None:
@@ -330,3 +384,4 @@ def test_send_message_logs_http_status_without_bot_token(
     assert len(retries) == 1
     assert vars(retries[0])["fields"]["status"] == 502
     assert vars(retries[0])["fields"]["error_code"] == 502
+    assert vars(retries[0])["fields"]["error_detail"] == "не JSON, 0 байт"

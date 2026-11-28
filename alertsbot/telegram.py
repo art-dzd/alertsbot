@@ -18,6 +18,7 @@ _RATE_LIMIT_RETRY_ATTEMPTS = 1
 _MAX_RATE_LIMIT_SLEEP_SECONDS = 10.0
 _MAX_CONNECTIONS = 20
 _MAX_KEEPALIVE_CONNECTIONS = 10
+_MAX_ERROR_DETAIL_LENGTH = 500
 
 _unhealthy_proxy_until: dict[str, float] = {}
 
@@ -160,6 +161,20 @@ def _bounded_rate_limit_sleep_seconds(retry_after_seconds: float | None) -> floa
     return min(retry_after_seconds, _MAX_RATE_LIMIT_SLEEP_SECONDS)
 
 
+def _error_detail(response: httpx.Response, token: str) -> str:
+    try:
+        body = response.json()
+    except ValueError:
+        return f"не JSON, {len(response.content)} байт"
+
+    description = body.get("description") if isinstance(body, dict) else None
+    if not isinstance(description, str):
+        return f"JSON без description, {len(response.content)} байт"
+    if token:
+        description = description.replace(token, "[redacted]")
+    return description[:_MAX_ERROR_DETAIL_LENGTH]
+
+
 def _raise_for_telegram_status(response: httpx.Response) -> None:
     status_code = response.status_code
     if status_code == 429:
@@ -224,6 +239,7 @@ async def _send_message_once(
             body = None
         error_code = body.get("error_code") if isinstance(body, dict) else None
         stats.error_code = error_code if isinstance(error_code, int) else response.status_code
+        stats.error_detail = _error_detail(response, token)
     _raise_for_telegram_status(response)
     try:
         body = response.json()
@@ -231,6 +247,7 @@ async def _send_message_once(
         body = None
     if not isinstance(body, dict) or body.get("ok") is not True:
         stats.error_code = -1  # не ответ Telegram; status 200 сам по себе не доставка
+        stats.error_detail = _error_detail(response, token)
         raise TelegramBadResponseError(
             "Telegram response without ok", status_code=response.status_code
         )
@@ -242,6 +259,7 @@ class DeliveryStats:
     proxy: str | None = None
     status: int | None = None
     error_code: int | None = None
+    error_detail: str | None = None
     telegram_ms: float = 0.0
     cached: bool = False
     exception: Exception | None = None
@@ -272,6 +290,7 @@ async def send_message(
             stats.proxy = describe_proxy(proxy_url)
             stats.status = None
             stats.error_code = None
+            stats.error_detail = None
             try:
                 await _send_message_once(token, chat_id, text, proxy_url, client_pool, stats)
             except Exception as error:
@@ -301,6 +320,7 @@ async def send_message(
                             "duration_ms": round((time.monotonic() - started) * 1000, 3),
                             "status": stats.status,
                             "error_code": stats.error_code,
+                            "error_detail": stats.error_detail,
                             "proxy": stats.proxy,
                             "retry_after_seconds": sleep_seconds,
                         },

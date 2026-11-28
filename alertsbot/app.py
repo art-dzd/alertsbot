@@ -340,6 +340,7 @@ async def _redeliver_row(row: dict[str, Any], now: datetime) -> int | None:
             "alert_service": payload.service[:SERVICE_MAX_LENGTH],
             "attempts": stats.attempts, "telegram_ms": stats.telegram_ms, "proxy": stats.proxy,
             "delay_seconds": max(0, (now - created_at).total_seconds()),
+            "error_code": stats.error_code, "error_detail": stats.error_detail,
             **exception_fields(stats.exception),
         },
     })
@@ -523,6 +524,8 @@ async def notify(request: Request) -> JSONResponse:
                 reason,
                 result.sent_at,
                 stats.cached,
+                stats.error_code,
+                stats.error_detail,
             )
             if not updated and result.status_code == 200:
                 outcome = "fallback"
@@ -555,6 +558,7 @@ async def notify(request: Request) -> JSONResponse:
                     "cached": stats.cached,
                     "telegram_status": result.telegram_status,
                     "error_code": stats.error_code,
+                    "error_detail": stats.error_detail,
                     "exception_type": None,
                     **exception_fields(stats.exception),
                 },

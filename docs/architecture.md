@@ -50,8 +50,11 @@ Python 3.10+, FastAPI/Uvicorn, httpx, pydantic-settings, SQLite из станд�
 
 Таблица `alerts`: `id`, `created_at` (UTC ISO 8601), `service`, `title`, `message`,
 `details`, `event_id`, `client`, `status`, `http_status`, `telegram_status`, `reason`,
-`sent_at`, `cached`. Индекс `alerts_created_at`. Текст сохраняется полностью;
-в rejected нет содержимого тела. event_id в БД полный, ключ кэша — SHA-256 полного
+`error_code`, `error_detail`, `sent_at`, `cached`. Индекс `alerts_created_at`. Текст алерта
+сохраняется полностью; в rejected нет содержимого тела. `error_code`/`error_detail` — отказ
+Telegram: код из тела ответа и текст `description` до 500 знаков, токен бота заменён на
+`[redacted]`; ответ без `description` описан видом и размером. Старая база получает эти
+колонки при первом обращении. event_id в БД полный, ключ кэша — SHA-256 полного
 идентификатора. Длинный event_id в журнале показан как `sha256:<digest>`.
 
 Хранение 5 лет: DELETE при старте и при приёме запросов не чаще раза в час.
@@ -103,7 +106,8 @@ SQLite-файл может сохранять свободные страниц�
 
 `notify_done`: `outcome`, `reason`, `history_id`, `event_id`, `alert_service`,
 `client`, `method`, `route`, `http_status`, `duration_ms`, `telegram_ms`,
-`proxy`, `attempts`, `cached`, `telegram_status`, `error_code`, `exception_type`.
+`proxy`, `attempts`, `cached`, `telegram_status`, `error_code`, `error_detail`,
+`exception_type`.
 `request_id` берётся из безопасного X-Request-ID (ASCII, до 128 символов), иначе
 генерируется; возвращается в заголовке ответа. Тексты message/details в общий журнал
 не попадают. Настроенные токены маскируются, credentials прокси не выводятся.
@@ -111,8 +115,9 @@ SQLite-файл может сохранять свободные страниц�
 Успех/повтор — INFO, нормализация/ретрай/отказ тела или авторизации — WARNING,
 сбой доставки — ERROR. Ошибка доставки имеет приоритет над `fallback` нормализации.
 Каждая реальная повторная попытка даёт `telegram_retry`: номер, время, статус,
-error_code, безопасный прокси. Финальный сбой отражается в `notify_done`.
-Тексты исключений/ответов не выводятся; стек содержит только места в коде.
+error_code, error_detail, безопасный прокси. Финальный сбой отражается в `notify_done`.
+Тексты исключений не выводятся; текст отказа Telegram пишется очищенным, до 500 знаков,
+остальное тело ответа — нет; стек содержит только места в коде.
 Uvicorn access выключен в юните; фильтр приложения подавляет /notify и успешные health.
 Сторонние логи — от WARNING, тоже JSON, без их потенциально опасного текста.
 

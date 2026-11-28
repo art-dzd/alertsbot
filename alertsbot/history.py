@@ -30,6 +30,8 @@ CREATE TABLE IF NOT EXISTS alerts (
     http_status INTEGER,
     telegram_status INTEGER,
     reason TEXT,
+    error_code INTEGER,
+    error_detail TEXT,
     sent_at TEXT,
     cached INTEGER NOT NULL DEFAULT 0
 );
@@ -54,14 +56,24 @@ class History:
             }},
         )
 
+    def _prepare(self, connection: sqlite3.Connection) -> None:
+        if self._schema_ready:
+            return
+        connection.executescript(SCHEMA)
+        # Колонки добавлены после выпуска: старые базы получают их при первом обращении.
+        columns = {row[1] for row in connection.execute("PRAGMA table_info(alerts)")}
+        if "error_code" not in columns:
+            connection.execute("ALTER TABLE alerts ADD COLUMN error_code INTEGER")
+        if "error_detail" not in columns:
+            connection.execute("ALTER TABLE alerts ADD COLUMN error_detail TEXT")
+        self._schema_ready = True
+
     def _execute(self, sql: str, parameters: tuple[Any, ...] = ()) -> int | None:
         # lean: один доступ к SQLite за раз для ~15 отправителей, без очереди и потока.
         try:
             with self._db_lock:
                 with closing(sqlite3.connect(self.path, timeout=0.1)) as connection, connection:
-                    if not self._schema_ready:
-                        connection.executescript(SCHEMA)
-                        self._schema_ready = True
+                    self._prepare(connection)
                     cursor = connection.execute(sql, parameters)
                     return cursor.lastrowid or 0
         except (sqlite3.Error, OSError, UnicodeError) as error:
@@ -72,9 +84,7 @@ class History:
         try:
             with self._db_lock:
                 with closing(sqlite3.connect(self.path, timeout=0.1)) as connection, connection:
-                    if not self._schema_ready:
-                        connection.executescript(SCHEMA)
-                        self._schema_ready = True
+                    self._prepare(connection)
                     connection.row_factory = sqlite3.Row
                     return [dict(row) for row in connection.execute(sql, parameters)]
         except (sqlite3.Error, OSError, UnicodeError) as error:
@@ -118,14 +128,26 @@ class History:
         reason: str,
         sent_at: str | None = None,
         cached: bool = False,
+        error_code: int | None = None,
+        error_detail: str | None = None,
     ) -> bool:
         if row_id is None:
             return False
         return (
             self._execute(
                 """UPDATE alerts SET status=?, http_status=?, telegram_status=?, reason=?,
-            sent_at=?, cached=? WHERE id=?""",
-                (status, http_status, telegram_status, reason, sent_at, cached, row_id),
+            sent_at=?, cached=?, error_code=?, error_detail=? WHERE id=?""",
+                (
+                    status,
+                    http_status,
+                    telegram_status,
+                    reason,
+                    sent_at,
+                    cached,
+                    error_code,
+                    error_detail,
+                    row_id,
+                ),
             )
             is not None
         )
