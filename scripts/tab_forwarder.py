@@ -237,7 +237,13 @@ def note_outage(path: Path, problem: str, report_after: timedelta = OUTAGE_REPOR
 def end_outage(path: Path, recovered: str = "Канал алертов снова доступен") -> None:
     outage = read_outage(path)
     if outage is not None and outage["reported"]:
-        say(f"{recovered}, сбой был с {moscow_time(outage['since'])} МСК.")
+        now = datetime.now(timezone.utc)
+        hours, minutes = divmod(int((now - parse_time(outage["since"])).total_seconds()) // 60, 60)
+        lasted = f"{hours} ч {minutes} мин" if hours else f"{minutes} мин"
+        say(
+            f"{recovered}. Сбой длился {lasted}: "
+            f"с {moscow_time(outage['since'])} до {moscow_time(now.isoformat())} МСК."
+        )
     path.unlink(missing_ok=True)
 
 

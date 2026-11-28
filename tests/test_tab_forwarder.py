@@ -385,7 +385,9 @@ def test_channel_outage_reported_once_and_recovery(
     commands.ssh_code = 0
     assert tab_forwarder.main() == 0
     assert len(commands.messages) == 2
-    assert "снова доступен" in commands.messages[1]
+    assert commands.messages[1] == (
+        "Канал алертов снова доступен. Сбой длился 10 мин: с 14.10 15:00 до 14.10 15:10 МСК."
+    )
     assert not (tmp_path / "outage").exists()
     capsys.readouterr()
 
@@ -456,9 +458,12 @@ def test_telegram_route_outage_reported_once_and_recovery(
     assert len(commands.messages) == 1
     assert json.loads(capsys.readouterr().out)["reason"] == "telegram_route_unknown"
 
+    commands.now = commands.now.replace(hour=13, minute=5)
     commands.telegram_route = {"value": "1", "age_seconds": 10}
     assert tab_forwarder.main() == 0
-    assert "Telegram снова принимает алерты" in commands.messages[1]
+    assert commands.messages[1] == (
+        "Telegram снова принимает алерты. Сбой длился 1 ч 5 мин: с 14.10 15:00 до 14.10 16:05 МСК."
+    )
     assert not (tmp_path / "telegram_outage").exists()
 
 
