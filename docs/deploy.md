@@ -1,22 +1,49 @@
 # Деплой alertsbot
 
-Канонический путь — push в main: Gitea Actions проверяет ruff, mypy и тесты,
-затем автоматически выкладывает на mts. Прод: `/alertsbot`, пользователь/юнит
-`alertsbot`, Python 3.10.12, runner на том же хосте. Push требует разрешения владельца.
+Выкладка идёт общей командой `deploy` с web, как у translate, zoom, zoom-audit и asr-llm.
+Push в main ничего не выкладывает. Прод: `/alertsbot`, пользователь/юнит `alertsbot`,
+Python 3.10.12. Выпуск и откат требуют разрешения владельца.
 
-## Выпуск
+Конфигурация — `deploy.conf` в корне репо: `gate=scripts/release-gate.sh`,
+`install=scripts/deploy-install.sh`, `logs=scripts/process-log`,
+`health=http://127.0.0.1:9100/readyz`, `processes=alertsbot`. Контракт механики —
+`/home/server/infra/docs/deploy.md`.
 
-CI держит отдельный venv и под flock выполняет:
+## Выпуск и откат
 
-1. Запоминает предыдущий SHA, устанавливает целевой git HEAD и зависимости.
-2. `scripts/install_units.sh`: юниты (сервис и сокет), daemon-reload, restart.
-3. Запоминает InvocationID нового запуска, проверяет health (до 10 попыток), active
-   и отсутствие перезапуска между проверками.
-4. Читает текущий файл журнала и только записи нового InvocationID. `scripts/check_startup.py` требует
-   корректный JSON, `startup` с целевой версией и отсутствие ERROR/CRITICAL до startup.
-   Версия в приложении и CI — `git rev-parse --short=12 HEAD`.
-5. Любой сбой вызывает откат: предыдущий git HEAD и зависимости, его `install_units.sh`,
-   healthcheck. Журнал выводится при провале job.
+С web, из чистого `main`:
+
+```bash
+deploy alertsbot            # гейт на HEAD, push, установка и проверка
+deploy rollback alertsbot   # прежний релиз без сборки
+deploy status alertsbot     # SHA на хосте, SHA в origin и последняя история
+journalctl -t deploy-alertsbot
+tail -n 20 /alertsbot/.deploy/history
+```
+
+`scripts/release-gate.sh BASE SHA` собирает тестовый образ из `python:3.10.12-slim`, ставит
+`requirements-dev.txt` и гоняет ruff, mypy и pytest: адресно через pytest-testmon, полный набор
+по закрытому списку, только документы — без тестов с названной причиной. Пустой адресный набор —
+красный. База testmon — `/home/server/omc/alertsbot/.deploy/testmon`; нет базы стоящего релиза —
+гейт просит `scripts/release-gate.sh --seed BASE`.
+
+`scripts/deploy-install.sh release BASE SHA` работает в `/alertsbot`:
+
+1. Проверяет, что HEAD равен BASE и отслеживаемые файлы не изменены; иначе код 3 без действий.
+2. Делает `git fetch` и `git reset --hard SHA` от пользователя `alertsbot`, сверяет HEAD.
+3. Ставит зависимости: `.venv/bin/pip install -q -r requirements.txt`.
+4. Пишет `DEPLOY_SWITCH_FILE` и запускает `bash scripts/install_units.sh` нового релиза.
+
+Любой сбой возвращает BASE: `git reset --hard BASE`, pip и `install_units.sh` BASE, код 3.
+Если возврат не удался — ненулевой код, не 3 и не 4. Откат `deploy rollback` делает то же
+с `DEPLOY_PREVIOUS_SHA` без сети. `.deploy/`, `.env` и неотслеживаемые файлы не трогаются,
+`git clean` не выполняется; `.deploy/` в `.gitignore`.
+
+`scripts/process-log SINCE alertsbot` проверяет, что сервис active, берёт его InvocationID и
+читает только записи этого запуска из `system.journal` и архивов новее SINCE. Проверка после
+переключения ждёт `process_start` с полным SHA выпуска, отсутствие ERROR/5xx без
+`outcome=retry` и ответ 200 от `readyz`. При провале команда сама откатывает релиз
+`deploy-install.sh rollback` и проверяет прежний.
 
 ## Данные и настройки
 
@@ -47,25 +74,11 @@ systemctl is-active alertsbot.socket
 ```
 
 Живость: `healthz` → ok. Готовность: `readyz` → ready (конфиг и БД; не Telegram).
-Обязательно startup с SHA выпуска, отсутствие ERROR до записи startup, установленный
-юнит совпадает с репо. Чтение последних алертов через python3+sqlite3 — [AGENTS.md](../AGENTS.md).
-Политика journald на хосте должна хранить JSON-логи минимум 14 дней; репо её не меняет.
-
-## Резервный путь и откат
-
-`bash scripts/restart.sh` создаёт/обновляет venv, устанавливает юнит и рестартит
-сервис. Это резервный путь при недоступном CI, без параллельной выкладки.
-После него те же post-check обязательны вручную.
-
-Ручной откат по разрешению: `sudo -u alertsbot git -C /alertsbot reset --hard <SHA>`,
-затем `bash scripts/restart.sh` и post-check. Если в целевом выпуске нет
-`systemd/alertsbot.socket`, сначала `sudo systemctl disable --now alertsbot.socket` и
-`sudo rm /etc/systemd/system/alertsbot.socket`, иначе старый юнит не займёт порт 9100.
-Правка `alertsbot.socket` вступает в силу только после `sudo systemctl restart alertsbot.socket`
-(на это время порт закрыт); `install_units.sh` её не перезапускает. SQLite не удалять: старый код может
-не читать историю, но файл останется для последующего обновления/разбора.
-Автоматический откат проверяет health, а ручная проверка журнала отката остаётся
-за оператором (старые выпуски могут писать прежний формат).
+Обязательны `process_start` с полным SHA выпуска, отсутствие ERROR до этой записи и
+установленный юнит, совпадающий с репо. Журнал выпуска — `journalctl -t deploy-alertsbot`,
+история — `/alertsbot/.deploy/history`. Чтение последних алертов через python3+sqlite3 —
+[AGENTS.md](../AGENTS.md). Политика journald на хосте должна хранить JSON-логи минимум 14 дней;
+репо её не меняет.
 
 ## Пересыльщик во вкладку (web)
 

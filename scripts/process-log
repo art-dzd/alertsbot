@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# process-log SINCE ПРОЦЕСС — записи нынешнего запуска alertsbot с SINCE (секунды Unix).
+# Ненулевой код — процесс неизвестен, сервис не active или у запуска нет InvocationID.
+set -euo pipefail
+
+since="$1" process="$2"
+# Процесс ровно один: чужое имя не должно превращаться в чтение чужого журнала.
+[[ "$process" == alertsbot ]]
+systemctl is-active --quiet alertsbot.service
+invocation="$(systemctl show alertsbot.service -p InvocationID --value)"
+[[ -n "$invocation" ]]
+
+# Только названные файлы: без --file journalctl перебирает все. Архивный файл, закрытый раньше SINCE,
+# записей окна не содержит.
+directory="${JOURNAL_DIR:-/var/log/journal/$(cat /etc/machine-id)}"
+files=(--file="$directory/system.journal")
+archived="$(find "$directory" -maxdepth 1 -name 'system@*.journal' -newermt "@$since")"
+while IFS= read -r file; do
+    [[ -z "$file" ]] || files+=(--file="$file")
+done <<<"$archived"
+
+# Отбор по id запуска, а не по имени юнита: записи предыдущего запуска в окно не попадают.
+exec sudo -n timeout -s KILL 20 journalctl "${files[@]}" \
+    "_SYSTEMD_INVOCATION_ID=$invocation" --since="@$since" --output=cat --quiet --no-pager

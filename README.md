@@ -6,7 +6,7 @@
 Сервис хранит историю в SQLite, дедуплицирует повторы по `event_id`, повторяет
 доставку в Telegram при временных сбоях, поддерживает несколько Telegram-прокси
 и отдаёт `/healthz` и `/readyz`. На проде работает systemd-юнит с сокетом, выпуск
-идёт через Gitea CI; пересыльщик истории во вкладку tpanel — `scripts/tab_forwarder.py`.
+идёт командой `deploy alertsbot`; пересыльщик истории во вкладку tpanel — `scripts/tab_forwarder.py`.
 
 ## Запуск
 

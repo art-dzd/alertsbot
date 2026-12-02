@@ -4,12 +4,10 @@ import json
 import logging
 import subprocess
 import sys
-from pathlib import Path
-from typing import Any
 
-import pytest
+from pytest import MonkeyPatch
 
-from alertsbot.logging import VERSION, JsonFormatter, request_id
+from alertsbot.logging import VERSION, JsonFormatter, release_version, request_id
 
 
 def test_json_log_has_required_fields_and_safe_exception_stack() -> None:
@@ -57,36 +55,13 @@ def test_formatter_redacts_tokens_and_library_messages() -> None:
     assert "exception contents" not in line
 
 
-@pytest.mark.parametrize(
-    "records, expected",
-    [
-        ([{"event": "startup", "version": "123456abcdef", "level": "INFO"}], 0),
-        ([{"event": "startup", "version": "old", "level": "INFO"}], 1),
-        (
-            [
-                {"event": "history_error", "level": "ERROR"},
-                {"event": "startup", "version": "123456abcdef", "level": "INFO"},
-            ],
-            1,
-        ),
-        (
-            [
-                {"event": "startup", "version": "123456abcdef", "level": "INFO"},
-                {"event": "notify_done", "level": "ERROR"},
-            ],
-            0,
-        ),
-        ([{"event": "startup", "version": "123456abcdef", "level": "CRITICAL"}], 1),
-        ([], 1),
-        (["unparsed"], 1),
-    ],
-)
-def test_ci_startup_gate(records: list[Any], expected: int) -> None:
-    script = Path(__file__).resolve().parents[1] / "scripts" / "check_startup.py"
-    result = subprocess.run(
-        [sys.executable, str(script), "123456abcdef"],
-        input="".join(json.dumps(record) + "\n" for record in records),
-        text=True,
-        capture_output=True,
-    )
-    assert result.returncode == expected
+def test_release_version_is_the_full_git_sha(monkeypatch: MonkeyPatch) -> None:
+    def run(*args: object, **kwargs: object) -> subprocess.CompletedProcess[str]:
+        assert args == (["git", "rev-parse", "HEAD"],)
+        return subprocess.CompletedProcess(
+            args=[], returncode=0, stdout="a" * 40 + "\n", stderr=""
+        )
+
+    monkeypatch.setattr("alertsbot.logging.subprocess.run", run)
+
+    assert release_version() == "a" * 40

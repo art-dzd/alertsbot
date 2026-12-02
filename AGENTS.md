@@ -9,7 +9,7 @@ Python 3.10+, stdlib SQLite, существующие FastAPI/httpx/pydantic. О
 - Общаться по-русски. Минимальные изменения, без новых зависимостей и очередей.
 - До работы читать скиллы `lean-code`, `logging`, `testing`.
 - Работать в `main`; коммитить только свои файлы, сообщения коммитов по-русски.
-- Push в `main` автоматически выкладывает на прод: только с разрешения владельца.
+- Push в `main` не выкладывает: выпуск и откат — только командой `deploy` на web, с разрешения владельца.
 - Реальные сообщения в Telegram, SSH и изменения продового `.env` — только по разрешению.
 - Секреты, тела отклонённых запросов и тексты исключений не выводить в журнал.
 - Разовые отчёты и выгрузки держать в `/tmp`, в `docs/` — рабочая документация.
@@ -113,6 +113,27 @@ journalctl -u alerts-tab-forwarder -n 100 --no-pager -o cat
 а не по журналу. Вывод скрипта идёт как notice, сбои юнита systemd пишет с notice и выше.
 Подробности установки и остановки — [docs/deploy.md](docs/deploy.md).
 
+## Выкладка
+
+Push в `main` ничего не выкладывает. С web, из чистого `main`:
+
+```bash
+deploy alertsbot            # гейт, push, установка, проверка
+deploy rollback alertsbot   # прежний релиз без сборки
+deploy status alertsbot     # SHA на хосте, SHA в origin, последняя история
+journalctl -t deploy-alertsbot
+```
+
+История — `/alertsbot/.deploy/history`. Установка идёт в `/alertsbot`: `scripts/deploy-install.sh`
+проверяет BASE и чистые отслеживаемые файлы, делает fetch и `reset --hard` от `alertsbot`,
+`pip install`, пишет момент переключения и запускает `scripts/install_units.sh`. Сбой возвращает
+BASE и код 3; проверка после переключения ждёт `process_start` с полным SHA и отсутствие ERROR.
+`scripts/process-log` читает журнал текущего InvocationID.
+
+Нельзя: выкладывать с грязного дерева или не из `main`; запускать `deploy` на mts и ходить туда
+по ssh; вручную делать `git reset`/`git clean`, `pip install` или `install_units.sh` на `/alertsbot`;
+менять продовый `.env` при выкладке. `.deploy/` и `.env` не трогаются, `git clean` не выполняется.
+
 ## Документация и проверки
 
 - [Архитектура](docs/architecture.md)
@@ -127,6 +148,5 @@ journalctl -u alerts-tab-forwarder -n 100 --no-pager -o cat
 .venv/bin/python -m mypy
 ```
 
-Системные юниты: `systemd/alertsbot.service` и `systemd/alertsbot.socket`. Канонический выпуск — Gitea CI;
-`bash scripts/restart.sh` — резервный путь. После рестарта обязательны health,
-`startup` с SHA выпуска и отсутствие ERROR до неё.
+Системные юниты: `systemd/alertsbot.service` и `systemd/alertsbot.socket`. После выпуска обязательны
+health, `process_start` с полным SHA и отсутствие ERROR до неё.

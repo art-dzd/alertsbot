@@ -319,6 +319,7 @@ async def send_message(
                             "attempt": stats.attempts,
                             "duration_ms": round((time.monotonic() - started) * 1000, 3),
                             "status": stats.status,
+                            "outcome": "retry",
                             "error_code": stats.error_code,
                             "error_detail": stats.error_detail,
                             "proxy": stats.proxy,

@@ -111,7 +111,7 @@ async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     history.cleanup()
     if VERSION == "unknown":
         logger.error("Версия выпуска неизвестна", extra={"event": "version_unavailable"})
-    logger.info("Сервис запущен", extra={"event": "startup"})
+    logger.info("Сервис запущен", extra={"event": "process_start"})
     _redelivery_finished.clear()
     _redelivery_attempts.clear()
     redelivery_task = asyncio.create_task(_redelivery_loop())
@@ -486,9 +486,14 @@ async def notify(request: Request) -> JSONResponse:
                     result = NotifyResult(503, {"detail": "History unavailable"})
                 else:
                     result = await _send_notify_once_per_event(payload, stats)
-                outcome = (
-                    "error" if result.status_code >= 400 else "skipped" if stats.cached else "ok"
-                )
+                if result.status_code == 502:
+                    outcome = "retry"
+                elif result.status_code >= 400:
+                    outcome = "error"
+                elif stats.cached:
+                    outcome = "skipped"
+                else:
+                    outcome = "ok"
                 if result.status_code == 200:
                     if stats.attempts > 1:
                         reasons.append("telegram_retry")
@@ -534,7 +539,7 @@ async def notify(request: Request) -> JSONResponse:
         level = (
             logging.ERROR
             if outcome == "error"
-            else (logging.WARNING if outcome in {"fallback", "rejected"} else logging.INFO)
+            else (logging.WARNING if outcome in {"fallback", "rejected", "retry"} else logging.INFO)
         )
         logger.log(
             level,

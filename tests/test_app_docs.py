@@ -1,14 +1,18 @@
 from __future__ import annotations
 
 import importlib
+import json
+import logging
 import sys
 from typing import cast
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from pytest import MonkeyPatch
+from pytest import LogCaptureFixture, MonkeyPatch
 
+import alertsbot.logging as logging_module
 from alertsbot.config import get_settings
+from alertsbot.logging import JsonFormatter
 
 
 def load_app_with_env(monkeypatch: MonkeyPatch, alerts_env: str) -> FastAPI:
@@ -61,3 +65,23 @@ def test_readyz_endpoint_reports_ready_with_valid_config(monkeypatch: MonkeyPatc
 
     assert response.status_code == 200
     assert response.json() == {"status": "ready"}
+
+
+def test_startup_is_logged_as_process_start_with_the_full_version(
+    monkeypatch: MonkeyPatch, caplog: LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(logging_module, "VERSION", "a" * 40)
+    caplog.set_level(logging.INFO, logger="alertsbot")
+    with TestClient(load_app_with_env(monkeypatch, "prod")):
+        pass
+
+    starts = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "process_start"
+    ]
+    assert len(starts) == 1
+    assert not [record for record in caplog.records if getattr(record, "event", None) == "startup"]
+    data = json.loads(JsonFormatter().format(starts[0]))
+    assert data["event"] == "process_start"
+    assert data["version"] == "a" * 40

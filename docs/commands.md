@@ -27,9 +27,15 @@ curl -X POST http://127.0.0.1:9100/notify \
   -d '{"service":"alertsbot","title":"test","message":"hello"}'
 ```
 
-## Перезапуск сервиса на сервере
+## Выкладка и откат
+
+С web, из чистого `main`:
+
 ```bash
-bash scripts/restart.sh
+deploy alertsbot
+deploy rollback alertsbot
+deploy status alertsbot
+journalctl -t deploy-alertsbot
 ```
 
 ## Диагностика systemd

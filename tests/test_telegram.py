@@ -383,5 +383,6 @@ def test_send_message_logs_http_status_without_bot_token(
     retries = [r for r in caplog.records if getattr(r, "event", None) == "telegram_retry"]
     assert len(retries) == 1
     assert vars(retries[0])["fields"]["status"] == 502
+    assert vars(retries[0])["fields"]["outcome"] == "retry"
     assert vars(retries[0])["fields"]["error_code"] == 502
     assert vars(retries[0])["fields"]["error_detail"] == "не JSON, 0 байт"

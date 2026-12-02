@@ -18,7 +18,7 @@ _APP_PATH = str(Path(__file__).resolve().parent) + "/"
 def release_version() -> str:
     try:
         return subprocess.run(
-            ["git", "rev-parse", "--short=12", "HEAD"],
+            ["git", "rev-parse", "HEAD"],
             cwd=Path(__file__).resolve().parent.parent,
             check=True,
             stdout=subprocess.PIPE,

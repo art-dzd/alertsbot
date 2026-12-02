@@ -200,7 +200,7 @@ def test_notify_logs_http_status_without_bot_token(
 
     monkeypatch.setattr(app_module, "send_message", fail_send)
 
-    with caplog.at_level(logging.ERROR, logger="alertsbot"):
+    with caplog.at_level(logging.WARNING, logger="alertsbot"):
         response = client.post(
             "/notify",
             headers={"X-Alerts-Token": "shared-secret"},
@@ -211,6 +211,8 @@ def test_notify_logs_http_status_without_bot_token(
     assert secret_token not in caplog.text
     done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
     assert len(done) == 1
+    assert done[0].levelno == logging.WARNING
+    assert vars(done[0])["fields"]["outcome"] == "retry"
     assert vars(done[0])["fields"]["exception_type"] == "HTTPStatusError"
     assert vars(done[0])["fields"]["telegram_status"] == 502
 
@@ -243,7 +245,9 @@ def test_notify_maps_telegram_payload_error_to_422(
 
 
 def test_notify_maps_telegram_permanent_error_to_424(
-    monkeypatch: MonkeyPatch, notify_app: tuple[Any, TestClient]
+    monkeypatch: MonkeyPatch,
+    notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
 ) -> None:
     app_module, client = notify_app
 
@@ -267,6 +271,10 @@ def test_notify_maps_telegram_permanent_error_to_424(
 
     assert response.status_code == 424
     assert response.json() == {"detail": "Permanent Telegram error"}
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    assert done[0].levelno == logging.ERROR
+    assert vars(done[0])["fields"]["outcome"] == "error"
 
 
 def test_notify_maps_exhausted_telegram_rate_limit_to_502(
@@ -652,7 +660,9 @@ def test_notify_evicts_oldest_event_id_when_cache_is_full(
 
 
 def test_notify_cleans_event_lock_after_unhandled_error(
-    monkeypatch: MonkeyPatch, notify_app: tuple[Any, TestClient]
+    monkeypatch: MonkeyPatch,
+    notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
 ) -> None:
     app_module, client = notify_app
 
@@ -673,6 +683,10 @@ def test_notify_cleans_event_lock_after_unhandled_error(
 
     assert app_module._idempotency_locks == {}
     assert "event-crash" not in app_module._idempotency_records
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    assert done[0].levelno == logging.ERROR
+    assert vars(done[0])["fields"]["outcome"] == "error"
 
 
 def test_authorization_precedes_json_parsing(
