@@ -149,4 +149,4 @@ BASE и код 3; проверка после переключения ждёт 
 ```
 
 Системные юниты: `systemd/alertsbot.service` и `systemd/alertsbot.socket`. После выпуска обязательны
-health, `process_start` с полным SHA и отсутствие ERROR до неё.
+health, `process_start` с полным SHA и отсутствие ERROR в журнале нового запуска до приёмки.

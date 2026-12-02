@@ -49,8 +49,7 @@ tail -n 20 /alertsbot/.deploy/history
 
 `.env` уже содержит заполненные секреты. Адрес задаёт `systemd/alertsbot.socket`, а не
 `ALERTS_APP_HOST`/`ALERTS_APP_PORT`. Юниты ставит и сервис рестартит `scripts/install_units.sh`;
-при переходе со старого юнита он останавливает сервис и поднимает сокет. Откат на выпуск без
-сокета снимает `alertsbot.socket`, иначе старый юнит не займёт порт. Продовый `.env` не изменяется при выкладке.
+при переходе со старого юнита он останавливает сервис и поднимает сокет. Продовый `.env` не изменяется при выкладке.
 `ALERTS_ENV=prod` запрещает старт с пустыми/placeholder секретами.
 
 Новый юнит: `StateDirectory=alertsbot`, `StateDirectoryMode=0700`, `UMask=0077`.
@@ -74,8 +73,8 @@ systemctl is-active alertsbot.socket
 ```
 
 Живость: `healthz` → ok. Готовность: `readyz` → ready (конфиг и БД; не Telegram).
-Обязательны `process_start` с полным SHA выпуска, отсутствие ERROR до этой записи и
-установленный юнит, совпадающий с репо. Журнал выпуска — `journalctl -t deploy-alertsbot`,
+Обязательны `process_start` с полным SHA выпуска, отсутствие ERROR в журнале нового запуска до
+приёмки релиза и установленный юнит, совпадающий с репо. Журнал выпуска — `journalctl -t deploy-alertsbot`,
 история — `/alertsbot/.deploy/history`. Чтение последних алертов через python3+sqlite3 —
 [AGENTS.md](../AGENTS.md). Политика journald на хосте должна хранить JSON-логи минимум 14 дней;
 репо её не меняет.

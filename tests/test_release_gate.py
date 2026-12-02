@@ -163,6 +163,18 @@ def test_docs_only_skips_tests_with_a_named_reason(repository: Repository) -> No
     assert repository.test_runs() == []
 
 
+def test_docs_only_release_keeps_the_database_for_the_next_selection(
+    repository: Repository,
+) -> None:
+    repository.seed()
+    repository.changed({"docs/deploy.md": "# обновлено\n"})
+
+    done = repository.gate()
+
+    assert done.returncode == 0, done.stderr
+    assert repository.database(repository.sha).exists()
+
+
 def test_selected_runs_addressed_tests_and_saves_the_database(repository: Repository) -> None:
     repository.seed()
     repository.changed({"app.py": "def answer() -> int:\n    return 43\n"})

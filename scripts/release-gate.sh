@@ -187,6 +187,8 @@ say "тесты: $mode${why:+ — $why}"
 case "$mode" in
     docs)
         say "pytest пропущен: изменены только документы и карточки"
+        # База BASE годится и SHA: иначе следующий адресный релиз потребует ручной --seed.
+        [[ ! -s "$databases/$base.db" ]] || save_database "$databases/$base.db" "$sha" "$base"
         ;;
     selected)
         cp "$databases/$base.db" "$work/state/testmon.db"

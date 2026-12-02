@@ -95,10 +95,15 @@ release() { # BASE SHA
         reason "не задан DEPLOY_SWITCH_FILE"
         exit 1
     }
-    alertsbot timeout -s KILL "$GIT_TIMEOUT" git -C "$dir" fetch --quiet --prune origin ||
-        restore_base "git fetch не прошёл" "$base"
-    alertsbot timeout -s KILL 30 git -C "$dir" cat-file -e "$sha^{commit}" 2>/dev/null ||
-        restore_base "в origin нет $sha" "$base"
+    # До reset файлы и venv не тронуты: стоит BASE, возвращать и перезапускать нечего.
+    alertsbot timeout -s KILL "$GIT_TIMEOUT" git -C "$dir" fetch --quiet --prune origin || {
+        reason "git fetch не прошёл"
+        exit 3
+    }
+    alertsbot timeout -s KILL 30 git -C "$dir" cat-file -e "$sha^{commit}" 2>/dev/null || {
+        reason "в origin нет $sha"
+        exit 3
+    }
     reset_to "$sha" || restore_base "git reset --hard $sha не прошёл" "$base"
     [[ "$(current_head)" == "$sha" ]] || restore_base "после reset HEAD не $sha" "$base"
     install_dependencies || restore_base "pip install не прошёл" "$base"

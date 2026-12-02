@@ -179,6 +179,21 @@ def test_failed_release_returns_base(
     assert reason in repository.reason()
 
 
+def test_release_without_the_target_in_origin_leaves_base_untouched(
+    repository: Repository,
+) -> None:
+    repository.reset(repository.base)
+    repository.git("remote", "set-url", "origin", str(repository.root / "missing.git"))
+
+    done = repository.release()
+
+    assert done.returncode == 3, done.stderr
+    assert repository.head() == repository.base
+    assert repository.calls() == []
+    assert not repository.switch.exists()
+    assert "fetch" in repository.reason()
+
+
 def test_release_refuses_when_head_is_not_base(repository: Repository) -> None:
     repository.reset(repository.sha)
 
