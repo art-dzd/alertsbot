@@ -50,7 +50,8 @@ with closing(sqlite3.connect(
         cursor = int(sys.argv[1])
         reset = cursor > maximum
         rows = [dict(row) for row in db.execute(
-            'SELECT id, created_at, service, title, message, status, http_status, reason, cached '
+            'SELECT id, created_at, service, title, message, details, status, http_status, reason, '
+            'cached '
             'FROM alerts WHERE id > ? ORDER BY id LIMIT ?',
             (0 if reset else cursor, 100),
         )]

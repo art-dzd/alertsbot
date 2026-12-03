@@ -26,6 +26,7 @@ def alert(row_id: int, **fields: Any) -> dict[str, Any]:
         "service": "payments",
         "title": "Не прошла оплата",
         "message": "Проверить\n  платёжный шлюз.",
+        "details": None,
         "status": "sent",
         "http_status": 200,
         "reason": "",
@@ -199,12 +200,10 @@ def test_tpanel_failure_keeps_cursor_for_retry(
 
 def test_message_preview_and_total_size_are_bounded(commands: Commands, tmp_path: Path) -> None:
     (tmp_path / "last_id").write_text("0\n")
-    commands.rows = [alert(i, message="я" * 10000) for i in range(1, 31)]
+    commands.rows = [alert(i, message="я" * 1500) for i in range(1, 31)]
     assert tab_forwarder.main() == 0
     text = commands.messages[0]
     assert len(text) <= 6000
-    assert "я" * 300 + "…" in text
-    assert "я" * 301 not in text
     displayed = len(re.findall(r"^#\d+ ·", text, re.MULTILINE))
     assert 0 < displayed < 30
     assert f"ещё {30 - displayed} следующей сводкой" in text
@@ -213,6 +212,24 @@ def test_message_preview_and_total_size_are_bounded(commands: Commands, tmp_path
     commands.rows = commands.rows[displayed:]
     assert tab_forwarder.main() == 0
     assert f"#{displayed + 1} ·" in commands.messages[1]
+
+
+def test_tab_gets_the_same_text_as_telegram(commands: Commands, tmp_path: Path) -> None:
+    (tmp_path / "last_id").write_text("0\n")
+    old_history_row = alert(3)
+    del old_history_row["details"]
+    commands.rows = [
+        alert(1, message="ш" * 600, details="run=7 revision=c0ffee"),
+        alert(2, message="ю" * 9000, details=None),
+        old_history_row,
+    ]
+    assert tab_forwarder.main() == 0
+    text = commands.messages[0]
+    # Telegram получает текст целиком и details отдельной строкой, длиннее 4096 бот обрезает.
+    assert "\n" + "ш" * 600 + "\nrun=7 revision=c0ffee\n" in text
+    assert "ю" * 4096 + "…" in text and "ю" * 4097 not in text
+    assert "#3 ·" in text
+    assert (tmp_path / "last_id").read_text() == "3\n"
 
 
 def test_empty_pass_is_quiet_and_uses_custom_tab(
@@ -293,8 +310,9 @@ def test_remote_query_reads_real_sqlite_in_id_order_with_limit(
     with closing(sqlite3.connect(path)) as db, db:
         db.executescript(SCHEMA)
         db.executemany(
-            "INSERT INTO alerts(id, created_at, client, status) VALUES (?, ?, 'test', 'sent')",
-            [(i, "2026-10-14T11:59:00+00:00") for i in range(105, 0, -1)],
+            "INSERT INTO alerts(id, created_at, details, client, status) "
+            "VALUES (?, ?, ?, 'test', 'sent')",
+            [(i, "2026-10-14T11:59:00+00:00", f"run={i}") for i in range(105, 0, -1)],
         )
     real_connect = sqlite3.connect
 
@@ -330,6 +348,7 @@ def test_remote_query_reads_real_sqlite_in_id_order_with_limit(
     runpy.run_path(str(script), run_name="__main__")
     data = json.loads(capsys.readouterr().out)
     assert [row["id"] for row in data["rows"]] == list(range(3, 103))
+    assert data["rows"][0]["details"] == "run=3"
     assert tab_forwarder.telegram_route_state(data["telegram_route"]) == "paused"
 
     monkeypatch.setattr(sys, "argv", [str(script), "init"])

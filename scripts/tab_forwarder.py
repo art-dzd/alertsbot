@@ -18,7 +18,8 @@ from uuid import uuid4
 
 BATCH_LIMIT = 100
 PENDING_MAX_AGE = timedelta(minutes=5)
-MESSAGE_PREVIEW_LIMIT = 300
+# Как у бота в Telegram (app.py TELEGRAM_MESSAGE_LIMIT): вкладка видит то же, что владелец.
+ALERT_TEXT_LIMIT = 4096
 MESSAGE_LIMIT = 6000
 MOSCOW = timezone(timedelta(hours=3))
 # Худший проход (два ssh-маршрута, внешний readyz, два tpanel) укладывается в TimeoutStartSec=90s.
@@ -52,6 +53,7 @@ class Alert(TypedDict):
     service: str | None
     title: str | None
     message: str | None
+    details: str | None
     status: str
     http_status: int | None
     reason: str | None
@@ -129,7 +131,9 @@ def fetch_history(last_id: int | None) -> tuple[int, list[Alert], bool, int, Tel
             raise ValueError("invalid_history")
         if type(row.get("cached")) is not int or row["cached"] not in {0, 1}:
             raise ValueError("invalid_history")
-        for field in ("service", "title", "message", "reason", "http_status"):
+        # Старый read_history (откат alertsbot) details не отдаёт — пересылка не должна вставать.
+        row.setdefault("details", None)
+        for field in ("service", "title", "message", "details", "reason", "http_status"):
             value = row[field]
             expected = int if field == "http_status" else str
             if value is not None and not isinstance(value, expected):
@@ -163,7 +167,8 @@ def format_message(rows: list[Alert]) -> tuple[str, int]:
             f"{compact(row['service'], 128) or '—'} · "
             f"{compact(row['title'], 256) or '—'} · {status}"
             + (f" · {reason}" if reason else "")
-            + f"\n{compact(row['message'], MESSAGE_PREVIEW_LIMIT)}"
+            + f"\n{compact(row['message'], ALERT_TEXT_LIMIT)}"
+            + (f"\n{compact(row['details'], ALERT_TEXT_LIMIT)}" if row["details"] else "")
         )
         if blocks and size + len(block) > MESSAGE_LIMIT:
             break
