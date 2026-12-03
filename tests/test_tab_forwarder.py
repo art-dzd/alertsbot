@@ -43,6 +43,8 @@ class Commands:
         self.ssh_codes: list[int] = []
         self.reset = False
         self.public_ok = True
+        # Проба внешнего пути с vpn в Prometheus: "1", "0", None — нет ряда, OSError — недоступен.
+        self.vpn_probe: str | None | type[OSError] = "0"
         self.telegram_route: dict[str, Any] | None = {
             "value": "1", "reachable": "1", "age_seconds": 10,
         }
@@ -94,6 +96,11 @@ def commands(monkeypatch: MonkeyPatch, tmp_path: Path) -> Commands:
     monkeypatch.setattr(tab_forwarder, "datetime", Clock)
 
     def public_readyz(url: str, timeout: float) -> io.BytesIO:
+        if url == tab_forwarder.VPN_PROBE_QUERY:
+            if fake.vpn_probe is OSError:
+                raise OSError("prometheus down")
+            result = [] if fake.vpn_probe is None else [{"value": [0, fake.vpn_probe]}]
+            return io.BytesIO(json.dumps({"data": {"result": result}}).encode())
         assert url == tab_forwarder.PUBLIC_READYZ
         if not fake.public_ok:
             raise OSError("public path down")
@@ -452,6 +459,33 @@ def test_public_path_outage_reported_while_history_still_delivered(
     commands.public_ok = True
     assert tab_forwarder.main() == 0
     assert "снова доступен" in commands.messages[2]
+    capsys.readouterr()
+
+
+def test_public_path_cut_only_from_web_is_not_reported(
+    commands: Commands, tmp_path: Path, capsys: CaptureFixture[str]
+) -> None:
+    (tmp_path / "last_id").write_text("10\n")
+    commands.public_ok = False
+    commands.vpn_probe = "1"
+    assert tab_forwarder.main() == 0
+    commands.now = commands.now.replace(minute=5)
+    assert tab_forwarder.main() == 0
+    # Отправители (vpn) достают alertsbot: отрезан только web, алерты не теряются.
+    assert commands.messages == []
+    assert json.loads(capsys.readouterr().out.splitlines()[-1])["reason"] == (
+        "public_unreachable_from_web"
+    )
+
+    for vpn_probe in ("0", None, OSError):
+        (tmp_path / "outage").unlink(missing_ok=True)
+        commands.messages.clear()
+        commands.vpn_probe = vpn_probe
+        commands.now = commands.now.replace(minute=0)
+        assert tab_forwarder.main() == 0
+        commands.now = commands.now.replace(minute=5)
+        assert tab_forwarder.main() == 0
+        assert len(commands.messages) == 1 and "недоступен снаружи" in commands.messages[0]
     capsys.readouterr()
 
 

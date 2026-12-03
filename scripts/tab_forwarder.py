@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import traceback
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,7 +23,8 @@ PENDING_MAX_AGE = timedelta(minutes=5)
 ALERT_TEXT_LIMIT = 4096
 MESSAGE_LIMIT = 6000
 MOSCOW = timezone(timedelta(hours=3))
-# Худший проход (два ssh-маршрута, внешний readyz, два tpanel) укладывается в TimeoutStartSec=90s.
+# Худший проход (два ssh-маршрута, внешний readyz, проба vpn, два tpanel) — 85 с
+# из TimeoutStartSec=90s.
 # 26.10 /readyz отвечал ~11 с; SSH-таймаут — readyz плюс запас.
 REMOTE_READYZ_TIMEOUT_SECONDS = 12
 SSH_TIMEOUT_MARGIN_SECONDS = 3
@@ -31,6 +33,13 @@ PUBLIC_TIMEOUT_SECONDS = 10
 TPANEL_TIMEOUT_SECONDS = 20
 # Этим путём шлют vpn, hr, gitea; его поломку при живом alertsbot иначе не видит никто.
 PUBLIC_READYZ = "https://aiomc.ru/alerts/readyz"
+# Тот же путь глазами vpn (проба Prometheus). Отказ только с web — сбой пути web, а не отправителей
+# (03.12: транзит МТС отрезал web от mts, vpn, hr, gitea слали как обычно).
+VPN_PROBE_QUERY = "http://100.105.33.94:9090/api/v1/query?" + urllib.parse.urlencode(
+    {"query": f'probe_success{{job="probe_http",instance="{PUBLIC_READYZ}"}}'}
+)
+VPN_PROBE_TIMEOUT_SECONDS = 5
+PUBLIC_PROBLEM = "alertsbot недоступен снаружи (aiomc.ru/alerts) — алерты vpn, hr, gitea теряются"
 OUTAGE_REPORT_AFTER = timedelta(minutes=3)
 # Как у TelegramProxyAllDown (infra 6e2233e): ночные паузы Telegram для бота 30.10–19.11 шли
 # 3–13 мин, недоставленное бот досылает сам.
@@ -207,12 +216,22 @@ def outage_problem(error: Exception) -> str:
     return "история alertsbot не читается — новые алерты сюда не доходят"
 
 
-def public_problem() -> str | None:
+def public_state() -> Literal["ok", "web_only", "down"]:
     try:
         urllib.request.urlopen(PUBLIC_READYZ, timeout=PUBLIC_TIMEOUT_SECONDS).close()
     except (OSError, ValueError):
-        return "alertsbot недоступен снаружи (aiomc.ru/alerts) — алерты vpn, hr, gitea теряются"
-    return None
+        return "web_only" if reachable_from_vpn() else "down"
+    return "ok"
+
+
+def reachable_from_vpn() -> bool:
+    """Prometheus недоступен или ряда нет — считаем, что не достаёт: настоящий сбой не теряем."""
+    try:
+        with urllib.request.urlopen(VPN_PROBE_QUERY, timeout=VPN_PROBE_TIMEOUT_SECONDS) as response:
+            result = json.load(response)["data"]["result"]
+        return [item["value"][1] for item in result] == ["1"]
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return False
 
 
 def read_outage(path: Path) -> dict[str, Any] | None:
@@ -313,10 +332,10 @@ def main() -> int:
             raise
         ssh_ms = round((time.monotonic() - stage_started) * 1000, 3)
         stage = "public"
-        problem = public_problem()
+        public = public_state()
         stage = "outage"
-        if problem:
-            note_outage(state_directory / "outage", problem)
+        if public == "down":
+            note_outage(state_directory / "outage", PUBLIC_PROBLEM)
         else:
             end_outage(state_directory / "outage")
         # Без данных о маршруте сбой не открываем и не закрываем.
@@ -347,7 +366,8 @@ def main() -> int:
         reasons = (
             ["history_reset"] * reset
             + ["ssh_via_vpn"] * (route_index > 0)
-            + ["public_unreachable"] * bool(problem)
+            + ["public_unreachable"] * (public == "down")
+            + ["public_unreachable_from_web"] * (public == "web_only")
             + ["telegram_paused"] * (telegram == "paused")
             + ["telegram_down"] * (telegram == "down")
             + ["telegram_route_unknown"] * (telegram is None)

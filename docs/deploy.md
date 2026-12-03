@@ -116,7 +116,8 @@ pending младше пяти минут останавливает префик
 сводку каждую минуту.
 Маршрут: ssh напрямую по tailnet (`100.89.26.10`), при недоступности — алиас `mts-alerts`
 через vpn. Недоступен mts, alertsbot не готов (`readyz`), история не читается или
-с web не открывается `https://aiomc.ru/alerts/readyz`
+с web не открывается `https://aiomc.ru/alerts/readyz`, а проба Prometheus с vpn
+(`probe_success{job="probe_http"}`) тоже не 1 или не читается
 дольше 3 минут — одно сообщение во вкладку и одно о восстановлении
 (`/var/lib/alerts-tab-forwarder/outage`). Так же отдельно сообщается сбой маршрута alertsbot
 в Telegram (`telegram_outage`). Его хелпер истории берёт из
