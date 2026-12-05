@@ -1,11 +1,11 @@
 ---
 id: TASK-7
 title: Ответ /notify не ждёт запись истории при стопоре диска mts
-status: In Progress
+status: Done
 assignee:
   - sess_d4ebd1575bf83ab9ef5e
 created_date: '2026-12-04T12:53:00Z'
-updated_date: '2026-12-05T07:14:00Z'
+updated_date: '2026-12-05T07:49:00Z'
 labels:
   - bug
 dependencies: []
@@ -21,6 +21,12 @@ ordinal: 7000
 
 ## Acceptance Criteria
 <!-- AC:BEGIN -->
-- [ ] #1 Тест: медленная запись истории не задерживает ответ /notify дольше доставки в Telegram
-- [ ] #2 Строка истории не теряется при медленном диске
+- [x] #1 Тест: медленная запись истории не задерживает ответ /notify дольше доставки в Telegram
+- [x] #2 Строка истории не теряется при медленном диске
 <!-- AC:END -->
+
+## Final Summary
+
+<!-- SECTION:FINAL_SUMMARY:BEGIN -->
+Запись истории задерживала не только ответ, но и сам алерт: insert шёл до отправки, 19.11 в шторм диска mts алерты о самом mts дошли через 3 мин. Обычный алерт: insert параллельно с Telegram, finish и notify_done — фоновой задачей ответа (uvicorn при штатной остановке её ждёт), duration_ms — время до ответа. История в своём однопоточном пуле: стопор диска не занимает пул, нужный DNS Telegram, и порядок created_at совпадает с порядком запросов. tab и rejected синхронны, tab при сбое истории — 503. Выложено cea1df6 05.12 10:48 МСК: process_start с SHA, readyz ready, ERROR нет. Отложенный итог вживую сверить на первом настоящем алерте после выкладки.
+<!-- SECTION:FINAL_SUMMARY:END -->
