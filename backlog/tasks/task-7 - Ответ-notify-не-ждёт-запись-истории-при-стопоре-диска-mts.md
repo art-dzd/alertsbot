@@ -1,10 +1,11 @@
 ---
 id: TASK-7
 title: Ответ /notify не ждёт запись истории при стопоре диска mts
-status: To Do
+status: In Progress
 assignee:
   - sess_d4ebd1575bf83ab9ef5e
 created_date: '2026-12-04T12:53:00Z'
+updated_date: '2026-12-05T07:14:00Z'
 labels:
   - bug
 dependencies: []
