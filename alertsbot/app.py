@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import hashlib
 import json
 import logging
@@ -10,6 +11,7 @@ import re
 import secrets
 import time
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -109,6 +111,10 @@ _redelivery_attempts: dict[int, int] = {}
 @asynccontextmanager
 async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
     fastapi_app.state.telegram_client_pool = TelegramClientPool(settings.request_timeout_seconds)
+    # Один поток истории не даёт заблокированным SQLite-задачам занять пул DNS/Telegram.
+    fastapi_app.state.history_executor = ThreadPoolExecutor(
+        max_workers=1, thread_name_prefix="alerts-history"
+    )
     history.cleanup()
     if VERSION == "unknown":
         logger.error("Версия выпуска неизвестна", extra={"event": "version_unavailable"})
@@ -125,6 +131,7 @@ async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         except asyncio.CancelledError:
             pass
         await fastapi_app.state.telegram_client_pool.aclose()
+        fastapi_app.state.history_executor.shutdown(wait=True)
 
 
 app = FastAPI(
@@ -247,9 +254,17 @@ def _remember_notify_result(event_id: str, result: NotifyResult) -> None:
     )
 
 
+async def _history_call(operation: Callable[..., T], *args: Any) -> T:
+    """Выполняет обращение к истории в её отдельном потоке, сохраняя контекст логов."""
+    context = contextvars.copy_context()
+    return await asyncio.get_running_loop().run_in_executor(
+        app.state.history_executor, context.run, operation, *args
+    )
+
+
 async def _history_write(operation: Callable[..., T], *args: Any) -> tuple[T, bool]:
     """Доводит запись истории до конца, даже если запрос отменили."""
-    task = asyncio.create_task(asyncio.to_thread(operation, *args))
+    task = asyncio.create_task(_history_call(operation, *args))
     try:
         return await asyncio.shield(task), False
     except asyncio.CancelledError:
@@ -267,6 +282,7 @@ async def _finish_notify(
     payload: NotifyRequest | None,
     client: str,
     stats: DeliveryStats,
+    response_ms: float | None = None,
 ) -> None:
     """Дожидается insert, пишет итог и notify_done; вызывается до или после ответа."""
     context_token = request_id.set(work_id)
@@ -276,6 +292,7 @@ async def _finish_notify(
                 row_id, _ = await asyncio.shield(insert_task)
             except asyncio.CancelledError:
                 row_id, _ = await insert_task
+        updated = False
         if row_id is not None:
             updated, _ = await _history_write(
                 history.finish,
@@ -293,14 +310,10 @@ async def _finish_notify(
                 stats.error_code,
                 stats.error_detail,
             )
-            if not updated and result.status_code == 200:
+        if not updated:
+            reason = ";".join(filter(None, [reason, "database_failure"]))
+            if result.status_code == 200:
                 outcome = "fallback"
-                if "database_failure" not in reason:
-                    reason = ";".join(filter(None, [reason, "database_failure"]))
-        elif result.status_code == 200:
-            outcome = "fallback"
-            if "database_failure" not in reason:
-                reason = ";".join(filter(None, [reason, "database_failure"]))
         level = (
             logging.ERROR
             if outcome == "error"
@@ -321,7 +334,11 @@ async def _finish_notify(
                     "method": "POST",
                     "route": "/notify",
                     "http_status": result.status_code,
-                    "duration_ms": round((time.monotonic() - started) * 1000, 3),
+                    "duration_ms": (
+                        response_ms
+                        if response_ms is not None
+                        else round((time.monotonic() - started) * 1000, 3)
+                    ),
                     "telegram_ms": stats.telegram_ms,
                     "proxy": stats.proxy,
                     "attempts": stats.attempts,
@@ -433,7 +450,7 @@ async def _redeliver_row(row: dict[str, Any], now: datetime) -> int | None:
 async def _redelivery_pass() -> None:
     now = datetime.now(timezone.utc)
     cutoff = (now - REDELIVERY_MAX_AGE).isoformat(timespec="milliseconds")
-    rows = await asyncio.to_thread(history.redelivery_candidates, cutoff)
+    rows = await _history_call(history.redelivery_candidates, cutoff)
     rows = [row for row in rows if row["id"] not in _redelivery_finished]
     rows.sort(
         key=lambda row: (_redelivery_attempts.get(row["id"], 0), row["created_at"], row["id"])
@@ -501,7 +518,7 @@ async def health() -> dict[str, str]:
 
 @app.get("/readyz")
 async def ready() -> dict[str, str]:
-    if not await asyncio.to_thread(history.ready):
+    if not await _history_call(history.ready):
         raise HTTPException(status_code=503, detail="Alert history unavailable")
     return {"status": "ready"}
 
@@ -567,7 +584,6 @@ async def notify(request: Request) -> JSONResponse:
                     if cancelled:
                         raise asyncio.CancelledError
                     if row_id is None:
-                        reasons.append("database_failure")
                         result = NotifyResult(503, {"detail": "History unavailable"})
                     else:
                         result = await _send_notify_once_per_event(payload, stats)
@@ -591,11 +607,11 @@ async def notify(request: Request) -> JSONResponse:
                         reasons.append("telegram_retry")
                     if reasons:
                         outcome = "fallback"
-        reason = ";".join(filter(None, [result.reason, *reasons]))
         response = JSONResponse(
             result.body, status_code=result.status_code, headers={"X-Request-ID": work_id}
         )
         if defer:
+            reason = ";".join(filter(None, [result.reason, *reasons]))
             response.background = BackgroundTask(
                 _finish_notify,
                 work_id,
@@ -608,6 +624,7 @@ async def notify(request: Request) -> JSONResponse:
                 payload,
                 client,
                 stats,
+                response_ms=round((time.monotonic() - started) * 1000, 3),
             )
         return response
     except asyncio.CancelledError:

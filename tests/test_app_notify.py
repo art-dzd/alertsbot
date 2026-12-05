@@ -844,27 +844,21 @@ def test_notify_response_is_sent_before_history_insert_finishes(
     assert vars(done[0])["fields"]["history_id"] == rows[0]["id"]
 
 
-@pytest.mark.parametrize("fail_on_update", [False, True])
-def test_database_failure_preserves_delivery(
+def test_insert_failure_preserves_delivery(
     monkeypatch: MonkeyPatch,
     notify_app: tuple[Any, TestClient],
     caplog: LogCaptureFixture,
-    fail_on_update: bool,
 ) -> None:
     app_module, client = notify_app
     calls = 0
-    original_path = app_module.history.path
 
     async def send(*args: object, **kwargs: object) -> str:
         nonlocal calls
         calls += 1
-        if fail_on_update:
-            app_module.history.path = str(Path(original_path).parent)
         return ""
 
     monkeypatch.setattr(app_module, "send_message", send)
-    if not fail_on_update:
-        app_module.history.path = str(Path(original_path).parent)
+    app_module.history.path = str(Path(app_module.history.path).parent)
     response = client.post(
         "/notify", headers={"X-Alerts-Token": "shared-secret"}, json=sample_payload()
     )
@@ -876,6 +870,94 @@ def test_database_failure_preserves_delivery(
     assert len(done) == 1
     assert vars(done[0])["fields"]["outcome"] == "fallback"
     assert "database_failure" in vars(done[0])["fields"]["reason"]
+
+
+def test_finish_failure_preserves_delivery(
+    monkeypatch: MonkeyPatch,
+    notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
+) -> None:
+    app_module, client = notify_app
+    original_path = app_module.history.path
+    real_insert: Callable[..., int | None] = app_module.history.insert
+    real_finish: Callable[..., bool] = app_module.history.finish
+    inserted: list[int | None] = []
+
+    def record_insert(
+        payload: dict[str, Any], client_name: str, status: str = "pending"
+    ) -> int | None:
+        row_id = real_insert(payload, client_name, status)
+        inserted.append(row_id)
+        return row_id
+
+    def fail_finish(*args: Any) -> bool:
+        app_module.history.path = str(Path(original_path).parent)
+        return real_finish(*args)
+
+    async def send(*args: object, **kwargs: object) -> str:
+        return ""
+
+    monkeypatch.setattr(app_module.history, "insert", record_insert)
+    monkeypatch.setattr(app_module.history, "finish", fail_finish)
+    monkeypatch.setattr(app_module, "send_message", send)
+    response = client.post(
+        "/notify", headers={"X-Alerts-Token": "shared-secret"}, json=sample_payload()
+    )
+    assert response.status_code == 200
+    assert inserted and inserted[0] is not None
+    errors = [r for r in caplog.records if getattr(r, "event", None) == "history_error"]
+    assert errors and all(r.levelno == logging.ERROR for r in errors)
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    assert vars(done[0])["fields"]["outcome"] == "fallback"
+    assert "database_failure" in vars(done[0])["fields"]["reason"]
+
+
+def test_history_error_keeps_request_id(
+    monkeypatch: MonkeyPatch,
+    notify_app: tuple[Any, TestClient],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    app_module, client = notify_app
+
+    async def send(*args: object, **kwargs: object) -> str:
+        return ""
+
+    monkeypatch.setattr(app_module, "send_message", send)
+    app_module.configure_logging(app_module.settings.log_level)
+    app_module.history.path = str(Path(app_module.history.path).parent)
+    response = client.post(
+        "/notify",
+        headers={"X-Alerts-Token": "shared-secret", "X-Request-ID": "incoming-123"},
+        json=sample_payload(),
+    )
+    assert response.status_code == 200
+    records = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    errors = [record for record in records if record["event"] == "history_error"]
+    assert errors and errors[0]["request_id"] == "incoming-123"
+
+
+def test_insert_failure_on_temporary_error_is_logged(
+    monkeypatch: MonkeyPatch,
+    notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
+) -> None:
+    app_module, client = notify_app
+
+    async def fail_send(*args: object, **kwargs: object) -> str:
+        raise httpx.ConnectError("private")
+
+    monkeypatch.setattr(app_module, "send_message", fail_send)
+    app_module.history.path = str(Path(app_module.history.path).parent)
+    response = client.post(
+        "/notify", headers={"X-Alerts-Token": "shared-secret"}, json=sample_payload()
+    )
+    assert response.status_code == 502
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    assert vars(done[0])["fields"]["outcome"] == "retry"
+    assert "database_failure" in vars(done[0])["fields"]["reason"]
+    assert "private" not in caplog.text
 
 
 @pytest.mark.parametrize("body", ["not json", "[]", '"private text"', "null", "5"])
@@ -1289,14 +1371,16 @@ def test_notify_truncates_and_redacts_telegram_error_detail(
     assert token not in caplog.text
 
 
-def test_slow_history_insert_does_not_block_second_notify_or_health(
+def test_slow_history_insert_does_not_block_next_send_or_health(
     monkeypatch: MonkeyPatch, notify_app: tuple[Any, TestClient]
 ) -> None:
     app_module, client = notify_app
     insert_started = threading.Event()
     release_insert = threading.Event()
+    second_sent = threading.Event()
     calls = 0
     calls_lock = threading.Lock()
+    sends = 0
 
     def slow_insert(
         payload: dict[str, Any], client_name: str, status: str = "pending"
@@ -1315,6 +1399,10 @@ def test_slow_history_insert_does_not_block_second_notify_or_health(
         return True
 
     async def fake_send(*args: object, **kwargs: object) -> str:
+        nonlocal sends
+        sends += 1
+        if sends >= 2:
+            second_sent.set()
         return ""
 
     monkeypatch.setattr(app_module.history, "insert", slow_insert)
@@ -1337,11 +1425,12 @@ def test_slow_history_insert_does_not_block_second_notify_or_health(
         )
         health = pool.submit(client.get, "/healthz")
         try:
-            assert second.result(timeout=2).status_code == 200
+            assert second_sent.wait(2)
             assert health.result(timeout=2).status_code == 200
         finally:
             release_insert.set()
         assert first.result(timeout=5).status_code == 200
+        assert second.result(timeout=5).status_code == 200
 
 
 def test_cancelled_notify_finishes_history_row(
