@@ -6,7 +6,7 @@ import logging
 import sqlite3
 import sys
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
@@ -706,35 +706,58 @@ def history_rows(app_module: Any) -> list[dict[str, Any]]:
         return [dict(row) for row in connection.execute("SELECT * FROM alerts ORDER BY id")]
 
 
-def test_history_is_committed_before_send_and_updated_after(
+def test_history_write_runs_parallel_with_send_and_is_updated_after(
     monkeypatch: MonkeyPatch,
     notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
 ) -> None:
     app_module, client = notify_app
+    insert_started = threading.Event()
+    release_insert = threading.Event()
+    send_called = threading.Event()
+    real_insert: Callable[..., int | None] = app_module.history.insert
+
+    def slow_insert(
+        payload: dict[str, Any], client_name: str, status: str = "pending"
+    ) -> int | None:
+        insert_started.set()
+        assert release_insert.wait(5)
+        return real_insert(payload, client_name, status)
 
     async def send(*args: object, **kwargs: Any) -> str:
-        rows = history_rows(app_module)
-        assert len(rows) == 1
-        assert rows[0]["status"] == "pending"
-        assert rows[0]["message"] == "упало"
-        assert rows[0]["event_id"] == "event-history"
-        assert rows[0]["sent_at"] is None
-        assert rows[0]["created_at"].endswith("+00:00")
+        # Отправка идёт параллельно записи: строка может быть ещё pending.
+        send_called.set()
         kwargs["stats"].status = 200
         kwargs["stats"].attempts = 1
         kwargs["stats"].proxy = "direct"
         return ""
 
+    monkeypatch.setattr(app_module.history, "insert", slow_insert)
     monkeypatch.setattr(app_module, "send_message", send)
     payload = sample_payload() | {"event_id": "event-history"}
-    response = client.post("/notify", headers={"X-Alerts-Token": "shared-secret"}, json=payload)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        response_future = pool.submit(
+            client.post,
+            "/notify",
+            headers={"X-Alerts-Token": "shared-secret"},
+            json=payload,
+        )
+        assert insert_started.wait(2)
+        assert send_called.wait(2)
+        release_insert.set()
+        response = response_future.result(timeout=5)
     assert response.status_code == 200
+
     row = history_rows(app_module)[0]
     assert (row["status"], row["http_status"], row["telegram_status"]) == ("sent", 200, 200)
     assert row["sent_at"].endswith("+00:00")
     assert row["client"] == "testclient"
     assert row["error_code"] is None
     assert row["error_detail"] is None
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    assert vars(done[0])["fields"]["history_id"] == row["id"]
 
     assert (
         client.post(
@@ -746,6 +769,105 @@ def test_history_is_committed_before_send_and_updated_after(
     assert len(rows) == 2
     assert rows[1]["cached"] == 1
     assert rows[1]["sent_at"] == row["sent_at"]
+
+
+def test_notify_response_is_sent_before_history_insert_finishes(
+    monkeypatch: MonkeyPatch,
+    notify_app: tuple[Any, TestClient],
+    caplog: LogCaptureFixture,
+) -> None:
+    import json
+
+    app_module, _ = notify_app
+    insert_started = threading.Event()
+    release_insert = threading.Event()
+    finish_started = threading.Event()
+    release_finish = threading.Event()
+    sent: list[str] = []
+    real_insert: Callable[..., int | None] = app_module.history.insert
+    real_finish: Callable[..., bool] = app_module.history.finish
+
+    def slow_insert(
+        payload: dict[str, Any], client_name: str, status: str = "pending"
+    ) -> int | None:
+        insert_started.set()
+        assert release_insert.wait(5)
+        return real_insert(payload, client_name, status)
+
+    def slow_finish(*args: Any) -> bool:
+        finish_started.set()
+        assert release_finish.wait(5)
+        return real_finish(*args)
+
+    async def send(*args: object, **kwargs: Any) -> str:
+        sent.append("ok")
+        kwargs["stats"].status = 200
+        return ""
+
+    monkeypatch.setattr(app_module.history, "insert", slow_insert)
+    monkeypatch.setattr(app_module.history, "finish", slow_finish)
+    monkeypatch.setattr(app_module, "send_message", send)
+
+    body = json.dumps(sample_payload()).encode()
+    response_sent = threading.Event()
+    response_status: list[int] = []
+
+    async def scenario() -> None:
+        delivered = False
+
+        async def receive() -> dict[str, Any]:
+            nonlocal delivered
+            if delivered:
+                return {"type": "http.disconnect"}
+            delivered = True
+            return {"type": "http.request", "body": body, "more_body": False}
+
+        async def raw_send(message: dict[str, Any]) -> None:
+            if message["type"] == "http.response.start":
+                response_status.append(message["status"])
+            elif message["type"] == "http.response.body":
+                response_sent.set()
+
+        scope = {
+            "type": "http",
+            "asgi": {"version": "3.0"},
+            "http_version": "1.1",
+            "method": "POST",
+            "scheme": "http",
+            "path": "/notify",
+            "raw_path": b"/notify",
+            "query_string": b"",
+            "root_path": "",
+            "headers": [
+                (b"x-alerts-token", b"shared-secret"),
+                (b"content-type", b"application/json"),
+                (b"content-length", str(len(body)).encode()),
+            ],
+            "client": ("127.0.0.1", 12345),
+            "server": ("testserver", 80),
+        }
+        task = asyncio.create_task(app_module.app(scope, receive, raw_send))
+        try:
+            assert await asyncio.to_thread(insert_started.wait, 2)
+            assert await asyncio.to_thread(response_sent.wait, 2)
+            assert response_status == [200]
+            assert sent == ["ok"]
+            assert not task.done()
+            release_insert.set()
+            assert await asyncio.to_thread(finish_started.wait, 2)
+            assert not task.done()
+        finally:
+            release_insert.set()
+            release_finish.set()
+        await asyncio.wait_for(task, 2)
+
+    asyncio.run(scenario())
+    rows = history_rows(app_module)
+    assert len(rows) == 1
+    assert (rows[0]["status"], rows[0]["http_status"]) == ("sent", 200)
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    assert vars(done[0])["fields"]["history_id"] == rows[0]["id"]
 
 
 @pytest.mark.parametrize("fail_on_update", [False, True])
@@ -1256,6 +1378,7 @@ def test_cancelled_notify_finishes_history_row(
     real_insert = store.insert
     insert_started = threading.Event()
     release_insert = threading.Event()
+    send_done = threading.Event()
     sent = False
 
     def slow_insert(
@@ -1268,6 +1391,7 @@ def test_cancelled_notify_finishes_history_row(
     async def fake_send(*args: object, **kwargs: object) -> str:
         nonlocal sent
         sent = True
+        send_done.set()
         return ""
 
     monkeypatch.setattr(store, "insert", slow_insert)
@@ -1285,15 +1409,18 @@ def test_cancelled_notify_finishes_history_row(
                 )
             )
             assert await asyncio.to_thread(insert_started.wait, 2)
+            # Telegram больше не ждёт insert: к отмене сообщение уже отправлено.
+            assert await asyncio.to_thread(send_done.wait, 2)
             request.cancel()
+            await asyncio.sleep(0)  # даём отмене дойти до фонового итога
             release_insert.set()
             with pytest.raises(asyncio.CancelledError):
                 await request
 
     asyncio.run(scenario())
-    assert sent is False
+    assert sent is True
     with sqlite3.connect(str(tmp_path / "cancel.db")) as db:
-        assert db.execute("SELECT status, http_status FROM alerts").fetchone() == ("failed", 499)
+        assert db.execute("SELECT status, http_status FROM alerts").fetchone() == ("sent", 200)
 
 
 @pytest.fixture
