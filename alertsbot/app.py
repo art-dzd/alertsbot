@@ -256,150 +256,86 @@ async def _history_write(operation: Callable[..., T], *args: Any) -> tuple[T, bo
         return await task, True
 
 
-async def _await_insert(
-    insert_task: asyncio.Task[tuple[int | None, bool]],
-) -> int | None:
-    """Дожидается строки истории, не оставляя запрос без итога при отмене."""
-    try:
-        try:
-            row_id, _ = await asyncio.shield(insert_task)
-        except asyncio.CancelledError:
-            row_id, _ = await insert_task
-    except Exception as error:
-        logger.error("История алертов недоступна", extra={
-            "event": "history_error", "fields": {
-                "reason": "database_failure", **exception_fields(error),
-            },
-        })
-        return None
-    return row_id
-
-
-async def _finish_history(
-    row_id: int,
-    result: NotifyResult,
-    outcome: str,
-    reason: str,
-    stats: DeliveryStats,
-) -> tuple[str, str]:
-    updated, _ = await _history_write(
-        history.finish,
-        row_id,
-        "rejected"
-        if outcome == "rejected"
-        else "sent"
-        if result.status_code == 200
-        else "failed",
-        result.status_code,
-        result.telegram_status,
-        reason,
-        result.sent_at,
-        stats.cached,
-        stats.error_code,
-        stats.error_detail,
-    )
-    if not updated and result.status_code == 200:
-        outcome = "fallback"
-        if "database_failure" not in reason:
-            reason = ";".join(filter(None, [reason, "database_failure"]))
-    return outcome, reason
-
-
-def _log_notify_done(
-    *,
+async def _finish_notify(
+    work_id: str,
     started: float,
     result: NotifyResult,
     outcome: str,
     reason: str,
     row_id: int | None,
+    insert_task: asyncio.Task[tuple[int | None, bool]] | None,
     payload: NotifyRequest | None,
     client: str,
     stats: DeliveryStats,
 ) -> None:
-    level = (
-        logging.ERROR
-        if outcome == "error"
-        else (logging.WARNING if outcome in {"fallback", "rejected", "retry"} else logging.INFO)
-    )
-    logger.log(
-        level,
-        "Запрос уведомления завершён",
-        extra={
-            "event": "notify_done",
-            "fields": {
-                "outcome": outcome,
-                "reason": reason,
-                "history_id": row_id,
-                "event_id": _logged_event_id(payload.event_id) if payload else None,
-                "alert_service": payload.service[:SERVICE_MAX_LENGTH] if payload else None,
-                "client": client,
-                "method": "POST",
-                "route": "/notify",
-                "http_status": result.status_code,
-                "duration_ms": round((time.monotonic() - started) * 1000, 3),
-                "telegram_ms": stats.telegram_ms,
-                "proxy": stats.proxy,
-                "attempts": stats.attempts,
-                "cached": stats.cached,
-                "telegram_status": result.telegram_status,
-                "error_code": stats.error_code,
-                "error_detail": stats.error_detail,
-                "exception_type": None,
-                **exception_fields(stats.exception),
-            },
-        },
-    )
-
-
-async def _finish_deferred(
-    work_id: str,
-    insert_task: asyncio.Task[tuple[int | None, bool]],
-    started: float,
-    result: NotifyResult,
-    outcome: str,
-    reason: str,
-    stats: DeliveryStats,
-    payload: NotifyRequest,
-    client: str,
-) -> None:
-    """Пишет итог и notify_done после ответа, когда insert уже точно начат."""
+    """Дожидается insert, пишет итог и notify_done; вызывается до или после ответа."""
     context_token = request_id.set(work_id)
-    cancelled = False
     try:
-        try:
+        if insert_task is not None:
             try:
                 row_id, _ = await asyncio.shield(insert_task)
             except asyncio.CancelledError:
-                cancelled = True
                 row_id, _ = await insert_task
-        except Exception as error:
-            logger.error("История алертов недоступна", extra={
-                "event": "history_error", "fields": {
-                    "reason": "database_failure", **exception_fields(error),
-                },
-            })
-            row_id = None
-        if row_id is None:
-            if result.status_code == 200:
+        if row_id is not None:
+            updated, _ = await _history_write(
+                history.finish,
+                row_id,
+                "rejected"
+                if outcome == "rejected"
+                else "sent"
+                if result.status_code == 200
+                else "failed",
+                result.status_code,
+                result.telegram_status,
+                reason,
+                result.sent_at,
+                stats.cached,
+                stats.error_code,
+                stats.error_detail,
+            )
+            if not updated and result.status_code == 200:
                 outcome = "fallback"
                 if "database_failure" not in reason:
                     reason = ";".join(filter(None, [reason, "database_failure"]))
-        else:
-            outcome, reason = await _finish_history(row_id, result, outcome, reason, stats)
-        _log_notify_done(
-            started=started,
-            result=result,
-            outcome=outcome,
-            reason=reason,
-            row_id=row_id,
-            payload=payload,
-            client=client,
-            stats=stats,
+        elif result.status_code == 200:
+            outcome = "fallback"
+            if "database_failure" not in reason:
+                reason = ";".join(filter(None, [reason, "database_failure"]))
+        level = (
+            logging.ERROR
+            if outcome == "error"
+            else (logging.WARNING if outcome in {"fallback", "rejected", "retry"} else logging.INFO)
+        )
+        logger.log(
+            level,
+            "Запрос уведомления завершён",
+            extra={
+                "event": "notify_done",
+                "fields": {
+                    "outcome": outcome,
+                    "reason": reason,
+                    "history_id": row_id,
+                    "event_id": _logged_event_id(payload.event_id) if payload else None,
+                    "alert_service": payload.service[:SERVICE_MAX_LENGTH] if payload else None,
+                    "client": client,
+                    "method": "POST",
+                    "route": "/notify",
+                    "http_status": result.status_code,
+                    "duration_ms": round((time.monotonic() - started) * 1000, 3),
+                    "telegram_ms": stats.telegram_ms,
+                    "proxy": stats.proxy,
+                    "attempts": stats.attempts,
+                    "cached": stats.cached,
+                    "telegram_status": result.telegram_status,
+                    "error_code": stats.error_code,
+                    "error_detail": stats.error_detail,
+                    "exception_type": None,
+                    **exception_fields(stats.exception),
+                },
+            },
         )
     finally:
         request_id.reset(context_token)
-    if cancelled:
-        raise asyncio.CancelledError
 
 
 async def _send_notify(
@@ -578,14 +514,13 @@ async def notify(request: Request) -> JSONResponse:
     context_token = request_id.set(work_id)
     client = request.client.host if request.client else "unknown"
     row_id = None
-    payload = None
+    payload: NotifyRequest | None = None
     reasons: list[str] = []
     stats = DeliveryStats()
     outcome = "error"
     result = NotifyResult(500, {"detail": "Internal error"}, "internal_error")
     insert_task: asyncio.Task[tuple[int | None, bool]] | None = None
-    deferred = False
-    delivered_result: NotifyResult | None = None
+    defer = False
     try:
         if not _is_authorized(request.headers.get("X-Alerts-Token")):
             # Без строки истории отказ по токену виден только в журнале, а алерт отправителя пропал.
@@ -642,7 +577,7 @@ async def notify(request: Request) -> JSONResponse:
                         _history_write(history.insert, payload.model_dump(), client)
                     )
                     result = await _send_notify_once_per_event(payload, stats)
-                    deferred = True
+                    defer = True
                 if result.status_code == 502:
                     outcome = "retry"
                 elif result.status_code >= 400:
@@ -660,82 +595,44 @@ async def notify(request: Request) -> JSONResponse:
         response = JSONResponse(
             result.body, status_code=result.status_code, headers={"X-Request-ID": work_id}
         )
-        if deferred:
-            assert payload is not None and insert_task is not None
+        if defer:
             response.background = BackgroundTask(
-                _finish_deferred,
+                _finish_notify,
                 work_id,
-                insert_task,
                 started,
                 result,
                 outcome,
                 reason,
-                stats,
+                row_id,
+                insert_task,
                 payload,
                 client,
+                stats,
             )
         return response
     except asyncio.CancelledError:
-        delivered_result = result if result.status_code == 200 else None
         result = NotifyResult(499, {}, "cancelled")
         outcome = "cancelled"
-        deferred = False
+        defer = False
         raise
     except Exception as error:
         stats.exception = error
         result = NotifyResult(500, {"detail": "Internal error"}, "internal_error")
-        outcome = "error"
-        deferred = insert_task is not None
+        defer = False
+        return JSONResponse(result.body, status_code=500, headers={"X-Request-ID": work_id})
     finally:
-        if not deferred:
+        if not defer:
             reason = ";".join(filter(None, [result.reason, *reasons]))
-            if insert_task is not None and row_id is None:
-                row_id = await _await_insert(insert_task)
-            if row_id is not None:
-                finish_result = delivered_result or result
-                history_reason = reason
-                if delivered_result is not None:
-                    history_reason = ";".join(
-                        filter(None, [delivered_result.reason, *reasons])
-                    )
-                outcome, finished_reason = await _finish_history(
-                    row_id, finish_result, outcome, history_reason, stats
-                )
-                if delivered_result is None or outcome == "fallback":
-                    reason = finished_reason
-            elif result.status_code == 200:
-                outcome = "fallback"
-                if "database_failure" not in reason:
-                    reason = ";".join(filter(None, [reason, "database_failure"]))
-            _log_notify_done(
-                started=started,
-                result=result,
-                outcome=outcome,
-                reason=reason,
-                row_id=row_id,
-                payload=payload,
-                client=client,
-                stats=stats,
+            await _finish_notify(
+                work_id,
+                started,
+                result,
+                outcome,
+                reason,
+                row_id,
+                insert_task,
+                payload,
+                client,
+                stats,
             )
         request_id.reset(context_token)
-    # Сюда попадаем только после непойманной ошибки; при отмене выше уже raise.
-    if deferred:
-        assert payload is not None and insert_task is not None
-        reason = ";".join(filter(None, [result.reason, *reasons]))
-        response = JSONResponse(
-            result.body, status_code=500, headers={"X-Request-ID": work_id}
-        )
-        response.background = BackgroundTask(
-            _finish_deferred,
-            work_id,
-            insert_task,
-            started,
-            result,
-            outcome,
-            reason,
-            stats,
-            payload,
-            client,
-        )
-        return response
-    return JSONResponse(result.body, status_code=500, headers={"X-Request-ID": work_id})

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import json
 import logging
 import sqlite3
 import sys
@@ -706,47 +707,22 @@ def history_rows(app_module: Any) -> list[dict[str, Any]]:
         return [dict(row) for row in connection.execute("SELECT * FROM alerts ORDER BY id")]
 
 
-def test_history_write_runs_parallel_with_send_and_is_updated_after(
+def test_history_is_updated_after_send_and_cached_retry(
     monkeypatch: MonkeyPatch,
     notify_app: tuple[Any, TestClient],
     caplog: LogCaptureFixture,
 ) -> None:
     app_module, client = notify_app
-    insert_started = threading.Event()
-    release_insert = threading.Event()
-    send_called = threading.Event()
-    real_insert: Callable[..., int | None] = app_module.history.insert
-
-    def slow_insert(
-        payload: dict[str, Any], client_name: str, status: str = "pending"
-    ) -> int | None:
-        insert_started.set()
-        assert release_insert.wait(5)
-        return real_insert(payload, client_name, status)
 
     async def send(*args: object, **kwargs: Any) -> str:
-        # Отправка идёт параллельно записи: строка может быть ещё pending.
-        send_called.set()
         kwargs["stats"].status = 200
         kwargs["stats"].attempts = 1
         kwargs["stats"].proxy = "direct"
         return ""
 
-    monkeypatch.setattr(app_module.history, "insert", slow_insert)
     monkeypatch.setattr(app_module, "send_message", send)
     payload = sample_payload() | {"event_id": "event-history"}
-
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        response_future = pool.submit(
-            client.post,
-            "/notify",
-            headers={"X-Alerts-Token": "shared-secret"},
-            json=payload,
-        )
-        assert insert_started.wait(2)
-        assert send_called.wait(2)
-        release_insert.set()
-        response = response_future.result(timeout=5)
+    response = client.post("/notify", headers={"X-Alerts-Token": "shared-secret"}, json=payload)
     assert response.status_code == 200
 
     row = history_rows(app_module)[0]
@@ -776,8 +752,6 @@ def test_notify_response_is_sent_before_history_insert_finishes(
     notify_app: tuple[Any, TestClient],
     caplog: LogCaptureFixture,
 ) -> None:
-    import json
-
     app_module, _ = notify_app
     insert_started = threading.Event()
     release_insert = threading.Event()
@@ -1371,14 +1345,18 @@ def test_slow_history_insert_does_not_block_second_notify_or_health(
 
 
 def test_cancelled_notify_finishes_history_row(
-    monkeypatch: MonkeyPatch, notify_app: tuple[Any, TestClient], tmp_path: Path
+    monkeypatch: MonkeyPatch,
+    notify_app: tuple[Any, TestClient],
+    tmp_path: Path,
+    caplog: LogCaptureFixture,
 ) -> None:
     app_module, _ = notify_app
     store = History(str(tmp_path / "cancel.db"))
     real_insert = store.insert
     insert_started = threading.Event()
     release_insert = threading.Event()
-    send_done = threading.Event()
+    send_started = threading.Event()
+    release_send = threading.Event()
     sent = False
 
     def slow_insert(
@@ -1390,8 +1368,9 @@ def test_cancelled_notify_finishes_history_row(
 
     async def fake_send(*args: object, **kwargs: object) -> str:
         nonlocal sent
+        send_started.set()
+        await asyncio.to_thread(release_send.wait, 5)
         sent = True
-        send_done.set()
         return ""
 
     monkeypatch.setattr(store, "insert", slow_insert)
@@ -1409,18 +1388,23 @@ def test_cancelled_notify_finishes_history_row(
                 )
             )
             assert await asyncio.to_thread(insert_started.wait, 2)
-            # Telegram больше не ждёт insert: к отмене сообщение уже отправлено.
-            assert await asyncio.to_thread(send_done.wait, 2)
+            assert await asyncio.to_thread(send_started.wait, 2)
             request.cancel()
-            await asyncio.sleep(0)  # даём отмене дойти до фонового итога
+            await asyncio.sleep(0)  # отмена доходит до отправки
             release_insert.set()
+            release_send.set()
             with pytest.raises(asyncio.CancelledError):
                 await request
 
     asyncio.run(scenario())
-    assert sent is True
+    assert sent is False
     with sqlite3.connect(str(tmp_path / "cancel.db")) as db:
-        assert db.execute("SELECT status, http_status FROM alerts").fetchone() == ("sent", 200)
+        row = db.execute("SELECT id, status, http_status FROM alerts").fetchone()
+    assert row[1:] == ("failed", 499)
+    done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
+    assert len(done) == 1
+    assert vars(done[0])["fields"]["history_id"] == row[0]
+    assert vars(done[0])["fields"]["outcome"] == "cancelled"
 
 
 @pytest.fixture
