@@ -3,10 +3,11 @@ id: TASK-8
 title: >-
   Остановка при недоступном Telegram кончается SIGKILL и оставляет строки
   pending
-status: To Do
+status: In Progress
 assignee:
   - sess_d4ebd1575bf83ab9ef5e
 created_date: '2026-12-07T14:58:00Z'
+updated_date: '2026-12-07T18:09:00Z'
 labels: []
 dependencies: []
 ordinal: 8000
