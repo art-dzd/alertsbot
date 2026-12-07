@@ -17,7 +17,10 @@ StateDirectoryMode=0700
 UMask=0077
 # Ровно один воркер: circuit breaker и идемпотентность по event_id живут в памяти процесса.
 # Слушающий сокет приходит от alertsbot.socket как fd 3.
-ExecStart=/alertsbot/.venv/bin/uvicorn alertsbot.app:app --fd 3 --workers 1 --no-access-log
+# Без graceful-таймаута uvicorn ждёт незавершённые /notify бесконечно (мёртвые прокси дают
+# 20–30 с на запрос) и получает SIGKILL. 30 с хватает штатной доставке; TimeoutStopSec страхует.
+ExecStart=/alertsbot/.venv/bin/uvicorn alertsbot.app:app --fd 3 --workers 1 --no-access-log --timeout-graceful-shutdown 30
+TimeoutStopSec=45
 Restart=always
 RestartSec=5
 

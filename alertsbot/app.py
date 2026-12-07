@@ -116,6 +116,8 @@ async def lifespan(fastapi_app: FastAPI) -> AsyncIterator[None]:
         max_workers=1, thread_name_prefix="alerts-history"
     )
     history.cleanup()
+    # Строка pending после SIGKILL остаётся без итога; при старте живых отправок нет.
+    history.recover_pending()
     if VERSION == "unknown":
         logger.error("Версия выпуска неизвестна", extra={"event": "version_unavailable"})
     logger.info("Сервис запущен", extra={"event": "process_start"})
@@ -628,7 +630,8 @@ async def notify(request: Request) -> JSONResponse:
             )
         return response
     except asyncio.CancelledError:
-        result = NotifyResult(499, {}, "cancelled")
+        # Итог доставки неизвестен: 502 отдаёт строку в досылку, а не теряет алерт.
+        result = NotifyResult(502, {}, "cancelled")
         outcome = "cancelled"
         defer = False
         raise

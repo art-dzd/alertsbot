@@ -56,6 +56,8 @@ scripts/release-gate.sh --seed <SHA>
 - JSON-формат, безопасные ошибки, request_id, `process_start` с полным SHA, ровно один
   notify_done, отсутствие дублирующего access/успешных health-логов.
 - 502 временного сбоя Telegram — WARNING и `outcome=retry`; 424 и внутренний 500 — ERROR.
+- Остановка при зависшей отправке: uvicorn укладывается в graceful-таймаут юнита,
+  брошенный процессом `pending` при старте становится `failed`/`502` и уходит в досылку.
 - `scripts/process-log` читает только окно и текущий InvocationID и падает, когда сервис
   не active или имя процесса чужое.
 - `scripts/deploy-install.sh` на временном git-репо: успех, возврат BASE при сбое pip

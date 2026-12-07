@@ -119,6 +119,13 @@ class History:
             ),
         )
 
+    def recover_pending(self) -> None:
+        """Возвращает в досылку строки, брошенные убитым процессом: живых pending при старте нет."""
+        self._execute(
+            """UPDATE alerts SET status='failed', http_status=502, reason='process_interrupted'
+            WHERE status='pending'"""
+        )
+
     def finish(
         self,
         row_id: int | None,

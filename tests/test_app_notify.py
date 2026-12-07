@@ -1489,7 +1489,7 @@ def test_cancelled_notify_finishes_history_row(
     assert sent is False
     with sqlite3.connect(str(tmp_path / "cancel.db")) as db:
         row = db.execute("SELECT id, status, http_status FROM alerts").fetchone()
-    assert row[1:] == ("failed", 499)
+    assert row[1:] == ("failed", 502)
     done = [r for r in caplog.records if getattr(r, "event", None) == "notify_done"]
     assert len(done) == 1
     assert vars(done[0])["fields"]["history_id"] == row[0]
